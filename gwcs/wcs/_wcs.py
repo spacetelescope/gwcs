@@ -176,7 +176,7 @@ def _transform_uses_quantity(transform: Model | None) -> bool:
     if isinstance(transform, Identity) or len(transform.parameters) == 0:
         return False
 
-    return transform.uses_quantity
+    return bool(transform.uses_quantity)
 
 
 class _UnitHandler:
