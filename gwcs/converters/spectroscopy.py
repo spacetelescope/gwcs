@@ -105,15 +105,36 @@ class GratingEquationConverter(TransformConverterBase):
                     "out_of_plane_angle",
                 )
             ):
+                if isinstance(groove_density, u.Quantity):
+                    defaults = {
+                        "reference_wavelength": 0 * u.m,
+                        "refractive_index": 1,
+                        "refractive_index_derivative": 0 / u.m,
+                        "out_of_plane_angle": 0 * u.deg,
+                    }
+                else:
+                    defaults = {
+                        "reference_wavelength": 0,
+                        "refractive_index": 1,
+                        "refractive_index_derivative": 0,
+                        "out_of_plane_angle": 0,
+                    }
                 model = WavelengthFromGrismEquation(
                     groove_density=groove_density,
                     spectral_order=order,
-                    reference_wavelength=node.get("reference_wavelength", 0 * u.m),
-                    refractive_index=node.get("refractive_index", 1),
-                    refractive_index_derivative=node.get(
-                        "refractive_index_derivative", 0 / u.m
+                    reference_wavelength=node.get(
+                        "reference_wavelength", defaults["reference_wavelength"]
                     ),
-                    out_of_plane_angle=node.get("out_of_plane_angle", 0 * u.deg),
+                    refractive_index=node.get(
+                        "refractive_index", defaults["refractive_index"]
+                    ),
+                    refractive_index_derivative=node.get(
+                        "refractive_index_derivative",
+                        defaults["refractive_index_derivative"],
+                    ),
+                    out_of_plane_angle=node.get(
+                        "out_of_plane_angle", defaults["out_of_plane_angle"]
+                    ),
                 )
             else:
                 model = WavelengthFromGratingEquation(
@@ -156,7 +177,10 @@ class GratingEquationConverter(TransformConverterBase):
             ):
                 param = getattr(model, name)
                 if param.value != default:
-                    node[name] = u.Quantity(param.value, unit=param.unit)
+                    if param.unit is None:
+                        node[name] = param.value
+                    else:
+                        node[name] = u.Quantity(param.value, unit=param.unit)
         else:
             msg = f"Can't serialize an instance of {model.__class__.__name__}"
             raise TypeError(msg)

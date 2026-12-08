@@ -118,3 +118,23 @@ def test_wavelength_grating_equation_converter_deserializes_grism_node():
     model = converter.from_yaml_tree_transform(node, tag=None, ctx=None)
 
     assert isinstance(model, sp.WavelengthFromGrismEquation)
+
+
+def test_wavelength_grism_equation_converter_bare_number_roundtrip():
+    converter = GratingEquationConverter()
+    model = sp.WavelengthFromGrismEquation(
+        groove_density=1e6,
+        spectral_order=1,
+        reference_wavelength=5e-7,
+        refractive_index=1.25,
+    )
+
+    node = converter.to_yaml_tree_transform(model, tag=None, ctx=None)
+    roundtripped = converter.from_yaml_tree_transform(node, tag=None, ctx=None)
+
+    assert node["groove_density"] == 1e6
+    assert node["reference_wavelength"] == 5e-7
+    assert node["refractive_index"] == 1.25
+    assert roundtripped.reference_wavelength.unit is None
+    assert roundtripped.refractive_index.unit is None
+    assert not isinstance(roundtripped(0.2, 0.3), u.Quantity)
