@@ -210,26 +210,45 @@ in the coordinate frames before the transform is called:
 
 """  # noqa: E501
 
-from ._base import BaseCoordinateFrame
+from ._axis import AxisType
+from ._base import (
+    BaseCoordinateFrame,
+    CoordinateFrameProtocol,
+    WorldAxisObjectClass,
+    WorldAxisObjectClassConverter,
+    WorldAxisObjectComponent,
+    _LegacyCoordinateFrameProtocol,
+)
 from ._celestial import CelestialFrame
 from ._composite import CompositeFrame
 from ._core import CoordinateFrame
-from ._empty import EmptyFrame
+from ._empty import EmptyFrame, EmptyFrameDeprecationWarning, EmptyFrameUnitsWarning
 from ._frame import Frame2D
+from ._properties import FrameProperties
 from ._spectral import SpectralFrame
 from ._stokes import StokesFrame
 from ._temporal import TemporalFrame
 from ._utils import get_ctype_from_ucd
 
 __all__ = [
+    "AxisType",
     "BaseCoordinateFrame",
     "CelestialFrame",
     "CompositeFrame",
     "CoordinateFrame",
+    "CoordinateFrameProtocol",
     "EmptyFrame",
+    "EmptyFrameDeprecationWarning",
+    "EmptyFrameUnitsWarning",
     "Frame2D",
+    "FrameProperties",
     "SpectralFrame",
     "StokesFrame",
     "TemporalFrame",
+    "WorldAxisObjectClass",
+    "WorldAxisObjectClassConverter",
+    "WorldAxisObjectComponent",
+    # See comment in _base.py about why this is included in __all__.
+    "_LegacyCoordinateFrameProtocol",
     "get_ctype_from_ucd",
 ]

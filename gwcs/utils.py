@@ -4,9 +4,12 @@ Utility function for WCS
 
 """
 
+from __future__ import annotations
+
 import functools
 import re
 import warnings
+from typing import TYPE_CHECKING
 
 import astropy.units as u
 import numpy as np
@@ -15,6 +18,9 @@ from astropy.io import fits
 from astropy.modeling import core, projections
 from astropy.modeling import models as astmodels
 from astropy.wcs import Celprm
+
+if TYPE_CHECKING:
+    from gwcs.typing import Mdl
 
 # these ctype values do not include yzLN and yzLT pairs
 sky_pairs = {
@@ -77,6 +83,21 @@ def _toindex(value):
     warnings.warn(DeprecationWarning(msg), stacklevel=2)
 
     return to_index(value)
+
+
+def combine_transforms(transforms: list[Mdl]) -> core.Model:
+    """
+    Combine a list of transforms into a single transform.
+    """
+
+    _transforms: list[core.Model] = []
+    for transform in transforms:
+        if transform is None:
+            msg = "Can not combine transforms if any are None."
+            raise NotImplementedError(msg)
+        _transforms.append(transform)
+
+    return functools.reduce(lambda x, y: x | y, _transforms)
 
 
 def get_values(units, *args):
@@ -349,7 +370,7 @@ def make_fitswcs_transform(header):
     wcs_nonlinear = fitswcs_nonlinear(wcs_info)
     if wcs_nonlinear is not None:
         transforms.append(wcs_nonlinear)
-    return functools.reduce(core._model_oper("|"), transforms)
+    return combine_transforms(transforms)
 
 
 def fitswcs_linear(header):
@@ -450,7 +471,7 @@ def fitswcs_nonlinear(header):
         n2c = astmodels.RotateNative2Celestial(phip, lonp, thetap, name="crval")
         transforms.append(n2c)
     if transforms:
-        return functools.reduce(core._model_oper("|"), transforms)
+        return combine_transforms(transforms)
     return None
 
 
@@ -479,34 +500,35 @@ def create_projection_transform(projcode):
     return projklass(**projparams)
 
 
+def correct_1d_output(func, pass_correct_1d: bool = True):
+    """
+    Decorator to correct the output of a function to be 1D if the input is 1D.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, correct_1d: bool = True, **kwargs):
+        if pass_correct_1d:
+            value = func(*args, correct_1d=correct_1d, **kwargs)
+        else:
+            value = func(*args, **kwargs)
+
+        if correct_1d and isinstance(value, (tuple, list)) and len(value) == 1:
+            return value[0]
+
+        return value
+
+    return wrapper
+
+
 def is_high_level(*args, low_level_wcs):
     """
     Determine if args matches the high level classes as defined by
     ``low_level_wcs``.
     """
-    if low_level_wcs.world_axis_object_classes is None or len(args) != len(
-        low_level_wcs.world_axis_object_classes
-    ):
-        return False
-
-    type_match = [
-        (type(arg), waoc[0])
-        for arg, waoc in zip(
-            args, low_level_wcs.world_axis_object_classes.values(), strict=False
-        )
-    ]
-
-    types_are_high_level = [argt is t for argt, t in type_match]
-
-    if all(types_are_high_level):
-        return True
-
-    if any(types_are_high_level):
-        msg = (
-            "Invalid types were passed, got "
-            f"({', '.join(tm[0].__name__ for tm in type_match)}) expected "
-            f"({', '.join(tm[1].__name__ for tm in type_match)})."
-        )
-        raise TypeError(msg)
-
-    return False
+    warnings.warn(
+        "The use of `is_high_level` is deprecated. Use the `is_high_level` method "
+        "of the low level WCS object's output_frame instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return low_level_wcs.output_frame.is_high_level(*args)

@@ -3,19 +3,16 @@
 API
 ===
 
-.. automodapi:: gwcs.wcs
-  :inherited-members:
+.. autosummary::
+   :toctree: generated
+   :template: autosummary/module.rst
 
-.. automodapi:: gwcs.coordinate_frames
-  :inherited-members:
-
-.. automodapi:: gwcs.wcstools
-
-.. automodapi:: gwcs.selector
-  :inherited-members:
-
-.. automodapi:: gwcs.spectroscopy
-  :inherited-members:
-
-.. automodapi:: gwcs.geometry
-  :inherited-members:
+   gwcs.api
+   gwcs.wcs
+   gwcs.coordinate_frames
+   gwcs.wcstools
+   gwcs.selector
+   gwcs.spectroscopy
+   gwcs.geometry
+   gwcs.fitswcs
+   gwcs.typing

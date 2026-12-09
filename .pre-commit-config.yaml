@@ -9,6 +9,7 @@ repos:
       - id: check-added-large-files
         args: ["--enforce-all", "--maxkb=300"]
       - id: check-ast
+        language_version: python3.12
       - id: check-case-conflict
       - id: check-json
       - id: check-yaml
@@ -18,6 +19,7 @@ repos:
       - id: check-merge-conflict
       - id: check-symlinks
       - id: debug-statements
+        language_version: python3.12
       - id: detect-private-key
       - id: end-of-file-fixer
         exclude: ".*(data.*)$"
@@ -32,7 +34,7 @@ repos:
       - id: text-unicode-replacement-char
   # lint and format
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.14.11
+    rev: v0.17.6
     hooks:
       - id: ruff-check
         args:
@@ -41,12 +43,13 @@ repos:
       - id: ruff-format
   # type checking
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.19.1
+    rev: v2.4.1
     hooks:
       - id: mypy
+        language_version: python3.12
   # spell-checking
   - repo: https://github.com/codespell-project/codespell
-    rev: v2.4.1
+    rev: v2.4.3
     hooks:
       - id: codespell
         args:
@@ -57,12 +60,12 @@ repos:
         exclude: ".*.asdf"
   # validate change log and fragments in `changes/`
   - repo: https://github.com/twisted/towncrier
-    rev: 25.8.0
+    rev: 26.9.0
     hooks:
       - id: towncrier-check
   # format YAML and Markdown
   - repo: https://github.com/rbubley/mirrors-prettier
-    rev: v3.8.0
+    rev: v3.10.2
     hooks:
       - id: prettier
         types_or:

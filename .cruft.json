@@ -1,0 +1,24 @@
+{
+  "template": "https://github.com/spacetelescope/stsci-package-template",
+  "commit": "064bebee7cea93c41571db7a1cd2d698d5cce477",
+  "checkout": null,
+  "context": {
+    "cookiecutter": {
+      "project_name": "gwcs",
+      "package_name": "gwcs",
+      "repository_url": "https://github.com/spacetelescope/gwcs",
+      "git_username": "spacetelescope/gwcs-maintainers",
+      "project_description": "Generalized World Coordinate System",
+      "manage_changelog_with_towncrier": true,
+      "publish_docs_to": "readthedocs.io",
+      "task_runner": "tox",
+      "python_version": ">=3.12",
+      "python_c_extensions": false,
+      "python_build_backend": "setuptools",
+      "crds_observatory": "none",
+      "_template": "https://github.com/spacetelescope/stsci-package-template",
+      "_commit": "064bebee7cea93c41571db7a1cd2d698d5cce477"
+    }
+  },
+  "directory": "python-package"
+}

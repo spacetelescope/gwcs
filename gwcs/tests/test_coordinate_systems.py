@@ -16,6 +16,7 @@ from numpy.testing import assert_allclose
 
 from gwcs import WCS
 from gwcs import coordinate_frames as cf
+from gwcs.coordinate_frames._base import _LegacyCoordinateFrameProtocol
 from gwcs.coordinate_frames._utils import (
     _ALLOWED_UCD_DUPLICATES,
     _ucd1_to_ctype_name_mapping,
@@ -64,13 +65,14 @@ spec4 = cf.SpectralFrame(
     ],
     axes_order=(2,),
 )
-spec5 = cf.SpectralFrame(
-    name="speed",
-    unit=[
-        u.m / u.s,
-    ],
-    axes_order=(2,),
-)
+with pytest.warns(UserWarning, match=r"Physical type may be ambiguous.*"):
+    spec5 = cf.SpectralFrame(
+        name="speed",
+        unit=[
+            u.m / u.s,
+        ],
+        axes_order=(2,),
+    )
 
 comp1 = cf.CompositeFrame([icrs, spec1])
 comp2 = cf.CompositeFrame([focal, spec2])
@@ -78,6 +80,23 @@ comp3 = cf.CompositeFrame([icrs, spec3])
 comp4 = cf.CompositeFrame([icrs, spec4])
 comp5 = cf.CompositeFrame([icrs, spec5])
 comp = cf.CompositeFrame([comp1, cf.SpectralFrame(axes_order=(3,), unit=(u.m,))])
+
+_FRAMES = (
+    icrs,
+    detector,
+    focal,
+    spec1,
+    spec2,
+    spec3,
+    spec4,
+    spec5,
+    comp1,
+    comp2,
+    comp3,
+    comp4,
+    comp5,
+    comp,
+)
 
 xscalar = 1
 yscalar = 2
@@ -109,6 +128,11 @@ def coordinate_to_quantity(*inputs, frame):
     if not isinstance(results, list):
         results = [results]
     return [r << unit for r, unit in zip(results, frame.unit, strict=False)]
+
+
+@pytest.mark.parametrize("frame", _FRAMES)
+def test_frame_protocol(frame):
+    assert isinstance(frame, cf.CoordinateFrameProtocol)
 
 
 @pytest.mark.parametrize("inputs", inputs2)
@@ -602,3 +626,83 @@ def test_composite_ordering():
     assert comp.axis_physical_types == ("custom:lat", "custom:lon", "em.wl")
     assert comp.unit == (u.arcsec, u.deg, u.AA)
     assert comp.axes_order == (1, 0, 2)
+
+
+def test_CoordinateFrameProtocol():
+    class MyFrame:
+        naxes = 1
+        name = "myframe"
+        unit = (u.m,)
+        axes_names = ("x",)
+        axes_order = (0,)
+        reference_frame = None
+        axes_type = ("SPATIAL",)
+        axis_physical_types = ("custom:x",)
+        world_axis_object_classes = (u.Quantity,)
+        world_axis_object_components = ("custom:x",)
+
+        def add_units(self, arrays):
+            return arrays
+
+        def remove_units(self, arrays):
+            return arrays
+
+        def is_high_level(self, *inputs):
+            return False
+
+        def to_high_level_coordinates(self, *inputs, correct_1d=True):
+            if correct_1d and len(inputs) == 1:
+                return inputs[0]
+            return inputs
+
+        def from_high_level_coordinates(self, *inputs, correct_1d=True):
+            if correct_1d and len(inputs) == 1:
+                return inputs[0]
+            return inputs
+
+    frame = MyFrame()
+    assert isinstance(frame, cf.CoordinateFrameProtocol)
+    assert frame.to_high_level_coordinates(1, correct_1d=False) == (1,)
+    assert frame.from_high_level_coordinates(1, correct_1d=False) == (1,)
+
+
+def test_LegacyCoordinateFrameProtocol():
+    class LegacyFrame:
+        naxes = 1
+        name = "legacy"
+        unit = (u.m,)
+        axes_names = ("x",)
+        axes_order = (0,)
+        reference_frame = None
+        axes_type = ("SPATIAL",)
+        axis_physical_types = ("custom:x",)
+        world_axis_object_classes = (u.Quantity,)
+        world_axis_object_components = ("custom:x",)
+
+        def add_units(self, arrays):
+            return arrays
+
+        def remove_units(self, arrays):
+            return arrays
+
+        def to_high_level_coordinates(self, *inputs):
+            return inputs
+
+        def from_high_level_coordinates(self, *inputs):
+            return inputs
+
+    frame = LegacyFrame()
+    assert isinstance(frame, _LegacyCoordinateFrameProtocol)
+    assert not isinstance(frame, cf.CoordinateFrameProtocol)
+
+
+def test_BaseCoordinateFrame():
+    with pytest.raises(TypeError, match=r"Can't instantiate abstract class.*"):
+        cf.BaseCoordinateFrame()
+
+    with pytest.warns(
+        DeprecationWarning, match=r"BaseCoordinateFrame has been deprecated.*"
+    ):
+
+        class MyFrame(cf.BaseCoordinateFrame):
+            pass

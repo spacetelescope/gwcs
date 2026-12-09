@@ -37,7 +37,7 @@ jobs:
     uses: spacetelescope/crds/.github/workflows/contexts.yml@main
 
   jwst:
-    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@9f1fedda61294df4c004c05519a3fbf3b8e1f32f # v2.3.1
+    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@1285b95e32c783cfa40eb2ffbd6ca4cd023fb884 # v3.2.2
     needs: [environment, crds_contexts]
     with:
       setenv: |
@@ -48,10 +48,10 @@ jobs:
       cache-path: ${{ needs.environment.outputs.data_path }}/crds
       cache-key: crds-${{ needs.crds_contexts.outputs.jwst }}
       envs: |
-        - linux: py311-test-jwst
+        - linux: py313-test-jwst
 
   romancal:
-    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@9f1fedda61294df4c004c05519a3fbf3b8e1f32f # v2.3.1
+    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@1285b95e32c783cfa40eb2ffbd6ca4cd023fb884 # v3.2.2
     needs: [environment, crds_contexts]
     with:
       setenv: |
@@ -62,54 +62,67 @@ jobs:
       cache-path: ${{ needs.environment.outputs.data_path }}/crds
       cache-key: crds-${{ needs.crds_contexts.outputs.jwst }}
       envs: |
-        - linux: py311-test-romancal
+        - linux: py313-test-romancal
 
-  romanisim_data:
-    needs: [environment]
-    uses: spacetelescope/romanisim/.github/workflows/retrieve_cache.yml@main
-    with:
-      cache_path: ${{ needs.environment.outputs.data_path }}
+  # romanisim_data:
+  #   needs: [environment]
+  #   uses: spacetelescope/romanisim/.github/workflows/retrieve_cache.yml@main
+  #   with:
+  #     cache_path: ${{ needs.environment.outputs.data_path }}
 
-  romanisim:
-    needs: [crds_contexts, romanisim_data]
-    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@9f1fedda61294df4c004c05519a3fbf3b8e1f32f # v2.3.1
+  # romanisim:
+  #   needs: [crds_contexts, romanisim_data]
+  #   uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@1285b95e32c783cfa40eb2ffbd6ca4cd023fb884 # v3.2.2
+  #   with:
+  #     libraries: |
+  #       brew:
+  #         - eigen
+  #         - fftw
+  #     setenv: |
+  #       STPSF_PATH: ${{ needs.romanisim_data.outputs.cache_path }}/stpsf-data/
+  #       GALSIM_CAT_PATH: ${{ needs.romanisim_data.outputs.cache_path }}/galsim_data/real_galaxy_catalog_23.5_example.fits
+  #       FFTW_DIR: /opt/homebrew/opt/fftw/lib/
+  #       CRDS_PATH: ${{ needs.romanisim_data.outputs.cache_path }}/crds
+  #       CRDS_SERVER_URL: https://roman-crds.stsci.edu
+  #       CRDS_CLIENT_RETRY_COUNT: 3
+  #       CRDS_CLIENT_RETRY_DELAY_SECONDS: 20
+  #     cache-path: ${{ needs.romanisim_data.outputs.cache_path }}
+  #     cache-key: crds-${{ needs.crds_contexts.outputs.roman }}-${{ needs.romanisim_data.outputs.cache_key }}
+  #     cache-restore-keys: |
+  #       ${{ needs.romanisim_data.outputs.cache_key }}
+  #     envs: |
+  #       - linux: py313-test-romanisim-xdist
+  stcal:
+    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@1285b95e32c783cfa40eb2ffbd6ca4cd023fb884 # v3.2.2
+    needs: [environment, crds_contexts]
     with:
-      libraries: |
-        brew:
-          - eigen
-          - fftw
       setenv: |
-        STPSF_PATH: ${{ needs.romanisim_data.outputs.cache_path }}/stpsf-data/
-        GALSIM_CAT_PATH: ${{ needs.romanisim_data.outputs.cache_path }}/galsim_data/real_galaxy_catalog_23.5_example.fits
-        FFTW_DIR: /opt/homebrew/opt/fftw/lib/
-        CRDS_PATH: ${{ needs.romanisim_data.outputs.cache_path }}/crds
-        CRDS_SERVER_URL: https://roman-crds.stsci.edu
+        CRDS_PATH: ${{ needs.environment.outputs.data_path }}/crds
+        CRDS_SERVER_URL: https://jwst-crds.stsci.edu
         CRDS_CLIENT_RETRY_COUNT: 3
         CRDS_CLIENT_RETRY_DELAY_SECONDS: 20
-      cache-path: ${{ needs.romanisim_data.outputs.cache_path }}
-      cache-key: crds-${{ needs.crds_contexts.outputs.roman }}-${{ needs.romanisim_data.outputs.cache_key }}
-      cache-restore-keys: |
-        ${{ needs.romanisim_data.outputs.cache_key }}
+      cache-path: ${{ needs.environment.outputs.data_path }}/crds
+      cache-key: crds-${{ needs.crds_contexts.outputs.jwst }}
       envs: |
-        - linux: py311-test-romanisim-xdist
+        - linux: stcal
 
   astropy:
-    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@9f1fedda61294df4c004c05519a3fbf3b8e1f32f # v2.3.1
+    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@1285b95e32c783cfa40eb2ffbd6ca4cd023fb884 # v3.2.2
     if: (github.repository == 'spacetelescope/gwcs' && (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'Downstream CI')))
     with:
       submodules: false
       # Any env name which does not start with `pyXY` will use this Python version.
-      default_python: "3.11"
+      default_python: "3.13"
       envs: |
         - linux: specutils
 
   third-party:
-    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@9f1fedda61294df4c004c05519a3fbf3b8e1f32f # v2.3.1
+    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@1285b95e32c783cfa40eb2ffbd6ca4cd023fb884 # v3.2.2
     if: (github.repository == 'spacetelescope/gwcs' && (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'Downstream CI')))
     with:
       submodules: false
       # Any env name which does not start with `pyXY` will use this Python version.
-      default_python: "3.11"
+      default_python: "3.13"
       envs: |
         - linux: ndcube
         - linux: dkist

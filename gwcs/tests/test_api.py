@@ -134,13 +134,13 @@ def test_world_axis_units(wcs_ndim_types_units):
     assert wcsobj.world_axis_units == world_units
 
 
-@pytest.mark.parametrize(("x", "y"), zip((x, xarr), (y, yarr), strict=False))
+@pytest.mark.parametrize(("x", "y"), tuple(zip((x, xarr), (y, yarr), strict=False)))
 def test_pixel_to_world_values(gwcs_2d_spatial_shift, x, y):
     wcsobj = gwcs_2d_spatial_shift
     assert_allclose(wcsobj.pixel_to_world_values(x, y), wcsobj(x, y))
 
 
-@pytest.mark.parametrize(("x", "y"), zip((x, xarr), (y, yarr), strict=False))
+@pytest.mark.parametrize(("x", "y"), tuple(zip((x, xarr), (y, yarr), strict=False)))
 def test_pixel_to_world_values_units_2d(gwcs_2d_shift_scale_quantity, x, y):
     wcsobj = gwcs_2d_shift_scale_quantity
 
@@ -188,7 +188,7 @@ def test_pixel_to_world_values_units_1d(gwcs_1d_freq_quantity, x):
     assert_allclose(new_api_pixel, api_pixel)
 
 
-@pytest.mark.parametrize(("x", "y"), zip((x, xarr), (y, yarr), strict=False))
+@pytest.mark.parametrize(("x", "y"), tuple(zip((x, xarr), (y, yarr), strict=False)))
 def test_array_index_to_world_values(gwcs_2d_spatial_shift, x, y):
     wcsobj = gwcs_2d_spatial_shift
     assert_allclose(wcsobj.array_index_to_world_values(x, y), wcsobj(y, x))
@@ -308,7 +308,7 @@ def test_high_level_wrapper(wcsobj, request):
     # uses the mixin class and __call__ calls values_to_high_level_objects
     wc1 = hlvl.pixel_to_world(*pixel_input)
     wc2 = wcsobj(*pixel_input)
-    results = wcsobj._remove_units_input(wc2, wcsobj.output_frame)
+    results = wcsobj.output_frame.remove_units(wc2)
 
     wc2 = values_to_high_level_objects(*results, low_level_wcs=wcsobj)
     if len(wc2) == 1:
@@ -326,10 +326,15 @@ def test_high_level_wrapper(wcsobj, request):
         wc1 = (wc1,)
 
     pix_out1 = hlvl.world_to_pixel(*wc1)
+    pix_out2 = wcsobj.invert(*wc1)
+
+    pix_out2 = wcsobj.input_frame.remove_units(pix_out2)
+
+    if not isinstance(pix_out2, list | tuple):
+        pix_out2 = (pix_out2,)
+
     np.testing.assert_allclose(pix_out1, pixel_input)
-    with pytest.raises(TypeError) as e:
-        _ = wcsobj.invert(*wc1)
-    assert "High Level objects are not supported with the native" in str(e)
+    np.testing.assert_allclose(pix_out2, pixel_input)
 
 
 def test_stokes_wrapper(gwcs_stokes_lookup):
@@ -592,8 +597,12 @@ def test_coordinate_frame_api():
     pixel = wcs.world_to_pixel(world)
     assert isinstance(pixel, float)
 
-    with pytest.raises(TypeError):
-        _ = wcs.invert(world)
+    # invert (native API) must accept the high-level/quantity world value and
+    # round-trip back to the original pixel, not merely match a hardcoded zero.
+    input_pixel = 3.0
+    world_nonzero = wcs.pixel_to_world(input_pixel)
+    pixel2 = wcs.invert(world_nonzero)
+    assert u.allclose(pixel2, input_pixel * u.pix)
 
 
 def test_world_axis_object_components_units(gwcs_3d_identity_units):
@@ -646,10 +655,35 @@ def test_no_input_frame(gwcs_simple_2d):
 
 def test_empty_output_frame(gwcs_empty_output_2d):
     """Test running the API on the WCS with an empty output frame."""
-    assert (np.array([3]), np.array([1])) == gwcs_empty_output_2d.pixel_to_world_values(
-        np.array([2]), np.array([-1])
-    )
+    assert (
+        np.array([3]),
+        np.array([1]),
+    ) == gwcs_empty_output_2d.pixel_to_world_values(np.array([2]), np.array([-1]))
     assert (
         np.array([2]),
         np.array([-1]),
     ) == gwcs_empty_output_2d.world_to_pixel_values(np.array([3]), np.array([1]))
+
+
+def test_empty_frame_units_warning(gwcs_empty_output_2d):
+    """
+    Test that a warning is raised when a unit conversion is attempted on an empty frame.
+    """
+    # > 1d case
+    with pytest.warns(
+        cf.EmptyFrameUnitsWarning, match=r"EmptyFrame.*does not have any unit.*"
+    ):
+        assert (
+            np.array([3]),
+            np.array([4]),
+        ) == gwcs_empty_output_2d.pixel_to_world_values(2 * u.m, 2 * u.m)
+
+    # 1d case
+    with pytest.warns(cf.EmptyFrameDeprecationWarning, match=r"The use of strings.*"):
+        wcs = gwcs.WCS(
+            forward_transform=m.Shift(7), input_frame="detector", output_frame="world"
+        )
+    with pytest.warns(
+        cf.EmptyFrameUnitsWarning, match=r"EmptyFrame.*does not have any unit.*"
+    ):
+        assert np.array([8]) == wcs(1 * u.pix)

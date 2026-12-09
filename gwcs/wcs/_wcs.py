@@ -1,41 +1,46 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
+from __future__ import annotations
+
 import functools
+import inspect
 import itertools
 import sys
 import warnings
 from copy import copy
+from typing import TYPE_CHECKING, Self, overload
 
 import astropy.units as u
 import numpy as np
 from astropy.io import fits
-from astropy.modeling import fix_inputs, projections
+from astropy.modeling import Model, fix_inputs, projections
 from astropy.modeling.bounding_box import ModelBoundingBox as Bbox
 from astropy.modeling.models import (
+    Identity,
     Mapping,
     RotateCelestial2Native,
     Shift,
     Sky2Pix_TAN,
+    Tabular1D,
+    Tabular2D,
 )
 from astropy.modeling.parameters import _tofloat
 from astropy.wcs.utils import celestial_frame_to_wcs, proj_plane_pixel_scales
-from astropy.wcs.wcsapi.high_level_api import (
-    high_level_objects_to_values,
-    values_to_high_level_objects,
-)
+from numpy import typing as npt
 from scipy import optimize
 
-from gwcs.api import GWCSAPIMixin
+from gwcs.api import WCSAPIMixin
 from gwcs.coordinate_frames import (
+    AxisType,
     CelestialFrame,
     CompositeFrame,
-    CoordinateFrame,
-    EmptyFrame,
+    CoordinateFrameProtocol,
     get_ctype_from_ucd,
 )
-from gwcs.utils import _compute_lon_pole, is_high_level, to_index
+from gwcs.utils import _compute_lon_pole, correct_1d_output, to_index
 
 from ._exception import NoConvergence
-from ._pipeline import ForwardTransform, Pipeline
+from ._pipeline import Pipeline, _BasePipeline
+from ._step import Step
 from ._utils import (
     fit_2D_poly,
     fix_transform_inputs,
@@ -44,13 +49,16 @@ from ._utils import (
     store_2D_coefficients,
 )
 
+if TYPE_CHECKING:
+    from gwcs.typing import ForwardTransform, LowLevelArray, LowLevelInput, StepTuple
+
 __all__ = ["WCS"]
 
 _ITER_INV_KWARGS = ["tolerance", "maxiter", "adaptive", "detect_divergence", "quiet"]
 
 
 class _WorldAxisInfo:
-    def __init__(self, axis, frame, world_axis_order, cunit, ctype, input_axes):
+    def __init__(self, axis, frame, world_axis_order, cunit, ctype, input_axes):  # noqa: PLR0917
         """
         A class for holding information about a world axis from an output frame.
 
@@ -59,7 +67,7 @@ class _WorldAxisInfo:
         axis : int
             Output axis number [in the forward transformation].
 
-        frame : cf.CoordinateFrame
+        frame : cf.CoordinateFrameProtocol
             Coordinate frame to which this axis belongs.
 
         world_axis_order : int
@@ -83,187 +91,351 @@ class _WorldAxisInfo:
         self.input_axes = input_axes
 
 
-class WCS(GWCSAPIMixin, Pipeline):
+@functools.cache
+def _func_accepts_correct_1d(func) -> bool:
+    """
+    Determine whether a frame's coordinate-conversion method accepts the
+    ``correct_1d`` keyword. Legacy frames predate this argument.
+    """
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return False
+
+    return "correct_1d" in sig.parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _accepts_correct_1d(method) -> bool:
+    """
+    Helper to pass to the _func_accepts_correct_1d function so that the cache
+    is not grown every time this function is called.
+        -> This is because the method is a bound method.
+    """
+    return _func_accepts_correct_1d(getattr(method, "__func__", method))
+
+
+def _from_high_level_coordinates(frame, *args, correct_1d=True):
+    """
+    Helper to support legacy frames whose ``from_high_level_coordinates`` does
+    not implement the ``correct_1d`` argument.
+    """
+    method = frame.from_high_level_coordinates
+    if _accepts_correct_1d(method):
+        return method(*args, correct_1d=correct_1d)
+
+    return correct_1d_output(method, pass_correct_1d=False)(
+        *args, correct_1d=correct_1d
+    )
+
+
+def _to_high_level_coordinates(frame, *args, correct_1d=True):
+    """
+    Helper to support legacy frames whose ``to_high_level_coordinates`` does
+    not implement the ``correct_1d`` argument.
+    """
+    method = frame.to_high_level_coordinates
+    if _accepts_correct_1d(method):
+        return method(*args, correct_1d=correct_1d)
+
+    return correct_1d_output(method, pass_correct_1d=False)(
+        *args, correct_1d=correct_1d
+    )
+
+
+class _UnitHandler:
+    """
+    Class to ensure that the input-output type consistency for the GWCS native API
+
+    Parameters
+    ----------
+    inputs
+        The inputs to be passed to the transform.
+    transform
+        The transform to be applied to the inputs.
+    frame
+        The frame to use for adding/removing units and converting to high level
+        objects.
+
+    Attributes
+    ----------
+    args
+        The input arguments to be passed to the transform.
+    _is_high_level
+        Whether or not the inputs to the WCS API are high level objects.
+    _add_units
+        If true, we add (or convert) units of the outputs of the transform to
+        match the input type.
+        If false, we remove (and convert if necessary) units of the outputs of
+        the transform to match the input type.
+    """
+
+    args: tuple[LowLevelInput, ...]
+    _is_high_level: bool
+    _add_units: bool
+
+    def __init__(
+        self,
+        inputs: tuple[LowLevelInput, ...] | LowLevelInput,
+        transform: Model,
+        frame: CoordinateFrameProtocol,
+    ):
+        # Handle the case where a HLO is passed into the Native API
+        self._is_high_level = frame.is_high_level(*inputs)
+        if self._is_high_level:
+            inputs = _from_high_level_coordinates(frame, *inputs, correct_1d=False)
+
+            # Legacy frames will probably have stripped the 1d to a value rather than
+            #    keeping it as a tuple
+            if not isinstance(inputs, list | tuple):
+                inputs = (inputs,)
+
+            inputs = tuple(inputs)
+
+        # Determine if the inputs are quantities
+        input_is_quantity = any(isinstance(a, u.Quantity) for a in inputs)
+
+        # Determine if the transform uses quantities
+        #   This complexity is due to the fact that Tabular models have a bug
+        #   in astropy
+        if isinstance(transform, (Tabular1D, Tabular2D)):
+            transform_uses_quantity = (
+                isinstance(transform.lookup_table, u.Quantity)
+                or transform.input_units_equivalencies is not None
+            )
+
+        # Note that upstream changes in astropy are planned to make parameterless
+        #   models that have no parameters be able to set uses_quantity on their
+        #   own. It is an ongoing discussion in astropy about whether Identity
+        #   should be considered to use quantities or not (as there are other
+        #   models like Scale and Shift that can be setup to effectively be an
+        #   Identity and they make it clear when they use quantities or not).
+        #   For now, we will assume that Identity does not use quantities, as that
+        #   is the most common expected behavior of downstream users of GWCS.
+        elif isinstance(transform, Identity) or (
+            transform is not None and len(transform.parameters) == 0
+        ):
+            transform_uses_quantity = False
+
+        else:
+            transform_uses_quantity = transform is not None and transform.uses_quantity
+
+        # Using input_is_quantity and transform_uses_quantity, we determine if we
+        #   need to add or remove units from the inputs to make them compatible
+        #   with the transform and we determine if we need to add or remove units
+        #   from the outputs to make them consistent with the input's type.
+
+        # Case 1: No units are involved in anything
+        #   input -> no change
+        #            (we assume the user has passed numerical values
+        #             in the correct units)
+        #   output -> remove units
+        #            (we convert the output to the correct units if necessary and
+        #             then remove them giving numerical values as output)
+        if not input_is_quantity and not transform_uses_quantity:
+            self.args = inputs
+            self._add_units = False
+
+        # Case 2: The inputs have units and the transform supports units
+        #    input -> add units
+        #             (we add -- meaning convert -- units to the input values)
+        #    output -> add units
+        #             (we add -- meaning convert -- units to the output values)
+        elif input_is_quantity and transform_uses_quantity:
+            self.args = frame.add_units(inputs)
+            self._add_units = True
+
+        # Case 3: The input does not have units, but the transform supports units
+        #    input -> add units
+        #             (we assume that the user has passed correct numerical values
+        #              and formally add units to them for the transform to work
+        #              correctly)
+        #   output -> remove units
+        #             (we convert the output to the correct units if necessary and
+        #              then remove them giving numerical values as output)
+        elif not input_is_quantity and transform_uses_quantity:
+            self.args = frame.add_units(inputs)
+            self._add_units = False
+
+        # Case 4: The input has units, but the transform does not support units
+        #    input -> remove units
+        #             (we convert the input to the correct units if necessary and
+        #              then remove them giving numerical values as input)
+        #   output -> add units
+        #             (we assume that the output of the transform is in the correct
+        #              units and then formally attach units to the output values)
+        # This is the only other case:
+        #   input_is_quantity and not transform_uses_quantity
+        else:
+            self.args = frame.remove_units(inputs)
+            self._add_units = True
+
+    def _handle_output_type(
+        self, *outputs: LowLevelInput, frame: CoordinateFrameProtocol
+    ) -> tuple[LowLevelInput, ...]:
+        # Return a high level object if the input was a high level object
+        if self._is_high_level:
+            values = _to_high_level_coordinates(frame, *outputs, correct_1d=False)  # type: ignore[no-any-return]
+
+            if not isinstance(values, list | tuple):
+                values = (values,)
+
+            return tuple(values)
+
+        # If the input had units return units
+        if self._add_units:
+            return frame.add_units(outputs)
+
+        # If the input had no units, return unitless values
+        return frame.remove_units(outputs)
+
+    def handle_output(
+        self,
+        outputs: tuple[LowLevelInput, ...] | LowLevelInput,
+        frame: CoordinateFrameProtocol,
+    ) -> tuple[LowLevelInput, ...] | LowLevelInput:
+        """
+        Handle the output of a transform by adding or removing units as needed
+        and converting to high level objects if the input was high level.
+
+        Parameters
+        ----------
+        outputs
+            The outputs of a transform to be handled.
+        frame
+            The frame to use for adding/removing units and converting to high level
+            objects.
+
+        Returns
+        -------
+        tuple of low level inputs or high level objects
+            The handled outputs.
+        """
+        if frame.naxes == 1:
+            outputs = (outputs,)
+
+        outputs = self._handle_output_type(*outputs, frame=frame)
+
+        if frame.naxes == 1:
+            return outputs[0]
+
+        return outputs
+
+
+class WCS(Pipeline, WCSAPIMixin):
     """
     Basic WCS class.
 
     Parameters
     ----------
-    forward_transform : `~astropy.modeling.Model` or a list
+    forward_transform
         The transform between ``input_frame`` and ``output_frame``.
         A list of (frame, transform) tuples where ``frame`` is the starting frame and
         ``transform`` is the transform from this frame to the next one or
         ``output_frame``.  The last tuple is (transform, None), where None indicates
         the end of the pipeline.
-    input_frame : str, `~gwcs.coordinate_frames.CoordinateFrame`
+    input_frame
         A coordinates object or a string name.
-    output_frame : str, `~gwcs.coordinate_frames.CoordinateFrame`
+    output_frame
         A coordinates object or a string name.
-    name : str
+    name
         a name for this WCS
 
     """
 
+    @overload
     def __init__(
         self,
-        forward_transform: ForwardTransform = None,
-        input_frame: CoordinateFrame | None = None,
-        output_frame: CoordinateFrame | None = None,
+        forward_transform: Model,
+        input_frame: str | CoordinateFrameProtocol,
+        output_frame: str | CoordinateFrameProtocol,
+        name: str | None = None,
+    ) -> None: ...
+
+    @overload
+    def __init__(
+        self,
+        forward_transform: list[Step | StepTuple] | _BasePipeline,
+        input_frame: None = None,
+        output_frame: None = None,
+        name: str | None = None,
+    ) -> None: ...
+
+    def __init__(
+        self,
+        forward_transform: ForwardTransform,
+        input_frame: str | CoordinateFrameProtocol | None = None,
+        output_frame: str | CoordinateFrameProtocol | None = None,
         name: str | None = None,
     ) -> None:
-        super(GWCSAPIMixin, self).__init__(forward_transform, input_frame, output_frame)
+        super().__init__(
+            forward_transform=forward_transform,
+            # mypy for some reason isn't able to infer the correct overload here
+            input_frame=input_frame,  # type: ignore[arg-type]
+            output_frame=output_frame,  # type: ignore[arg-type]
+        )
 
         self._approx_inverse = None
         self._name = "" if name is None else name
         self._pixel_shape = None
 
-    def _add_units_input(
-        self, arrays: np.ndarray | tuple[float, ...], frame: CoordinateFrame | None
-    ) -> tuple[u.Quantity, ...]:
-        if frame is not None:
-            return frame.add_units(arrays)
-
-        # This is a falllback that should be rarely used if ever
-        return arrays  # type: ignore[return-value]
-
-    def _remove_units_input(
-        self, arrays: tuple[u.Quantity, ...], frame: CoordinateFrame | None
-    ) -> tuple[np.ndarray, ...]:
-        if frame is not None:
-            return frame.remove_units(arrays)
-
-        return arrays
-
-    def __call__(
+    def evaluate(
         self,
-        *args,
+        *args: LowLevelInput,
         with_bounding_box: bool = True,
         fill_value: float | np.number = np.nan,
         **kwargs,
-    ):
+    ) -> tuple[LowLevelInput, ...] | LowLevelInput:
+        # Call into variable as this involves computing the forward transform
+        #   after each call to it.
+        transform = self.forward_transform
+
+        unit_handler = _UnitHandler(args, transform, self.input_frame)
+
+        result = transform(
+            *unit_handler.args,
+            with_bounding_box=with_bounding_box,
+            fill_value=fill_value,
+            **kwargs,
+        )
+
+        return unit_handler.handle_output(result, frame=self.output_frame)
+
+    def __call__(
+        self,
+        *args: LowLevelInput,
+        with_bounding_box: bool = True,
+        fill_value: float | np.number = np.nan,
+        **kwargs,
+    ) -> tuple[LowLevelInput, ...] | LowLevelInput:
         """
         Executes the forward transform.
 
-        args : float or array-like
+        Parameters
+        ----------
+        args
             Inputs in the input coordinate system, separate inputs
             for each dimension.
-        with_bounding_box : bool, optional
-             If True(default) values in the result which correspond to
-             any of the inputs being outside the bounding_box are set
-             to ``fill_value``.
-        fill_value : float, optional
+        with_bounding_box
+            If True(default) values in the result which correspond to
+            any of the inputs being outside the bounding_box are set
+            to ``fill_value``.
+        fill_value
             Output value for inputs outside the bounding_box
             (default is np.nan).
         """
-        transform = self.forward_transform
-        if transform is None:
-            msg = "Transform is not defined."
-            raise NotImplementedError(msg)
-
-        input_is_quantity, transform_uses_quantity = self._units_are_present(
-            args, transform
-        )
-        args = self._make_input_units_consistent(
-            transform,
-            *args,
-            frame=self.input_frame,
-            input_is_quantity=input_is_quantity,
-            transform_uses_quantity=transform_uses_quantity,
-        )
-
-        result = transform(
+        return self.evaluate(
             *args, with_bounding_box=with_bounding_box, fill_value=fill_value, **kwargs
         )
-        if self.output_frame is not None:
-            if self.output_frame.naxes == 1:
-                result = (result,)
-            result = self._make_output_units_consistent(
-                transform,
-                *result,
-                frame=self.output_frame,
-                input_is_quantity=input_is_quantity,
-                transform_uses_quantity=transform_uses_quantity,
-            )
-        if self.output_frame is not None and self.output_frame.naxes == 1:
-            return result[0]
-        return result
 
-    def _units_are_present(self, args, transform):
-        """
-        Determine if the inputs to a transform are quantities and the transform
-        supports units.
-
-        Parameters
-        ----------
-        args : a tuple of scalars or ndarray-like objects
-            Inputs to a transform.
-        transform : `~astropy.modeling.Model`
-            Transform to be evaluated.
-
-        Returns
-        -------
-        input_is_quantity, transform_uses_quantity : bool
-
-        """
-        # Validate that the input type matches what the transform expects
-        input_is_quantity = any(isinstance(a, u.Quantity) for a in args)
-        transform_uses_quantity = not (transform is None or not transform.uses_quantity)
-        return input_is_quantity, transform_uses_quantity
-
-    def _make_input_units_consistent(
+    def in_image(
         self,
-        transform,
-        *args,
-        frame: CoordinateFrame | None = None,
-        input_is_quantity=False,
-        transform_uses_quantity=False,
+        *args: LowLevelInput,
+        with_bounding_box: bool = True,
+        fill_value: float | np.number = np.nan,
         **kwargs,
-    ):
-        """
-        Adds or removes units from the arguments as needed so that the transform
-        can be successfully evaluated.
-        """
-        # Validate that the input type matches what the transform expects
-        if (not input_is_quantity and not transform_uses_quantity) or (
-            input_is_quantity and transform_uses_quantity
-        ):
-            return args
-        if not input_is_quantity and (
-            transform_uses_quantity or transform.parameters.size
-        ):
-            return self._add_units_input(args, frame)
-        if not transform_uses_quantity and input_is_quantity:
-            return self._remove_units_input(args, frame)
-        return args
-
-    def _make_output_units_consistent(
-        self,
-        transform,
-        *args,
-        frame: CoordinateFrame | None = None,
-        input_is_quantity=False,
-        transform_uses_quantity=False,
-        **kwargs,
-    ):
-        """
-        Adds or removes units from the arguments as needed so that
-        the type of the output matches the input.
-        """
-        if not input_is_quantity and not transform_uses_quantity:
-            return args
-
-        if input_is_quantity and transform_uses_quantity:
-            # make sure the output is returned in the units of the output frame
-            return self._add_units_input(args, frame)
-        if not input_is_quantity and (
-            transform_uses_quantity or transform.parameters.size
-        ):
-            return self._remove_units_input(args, frame)
-        if not transform_uses_quantity and input_is_quantity:
-            return self._add_units_input(args, frame)
-        return args
-
-    def in_image(self, *args, **kwargs):
+    ) -> bool | np.ndarray[tuple[int, ...], np.dtype[np.bool_]]:
         """
         This method tests if one or more of the input world coordinates are
         contained within forward transformation's image and that it maps to
@@ -275,8 +447,8 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         Parameters
         ----------
-        args : float, array like, `~astropy.coordinates.SkyCoord` or
-            `~astropy.units.Unit` coordinates to be inverted
+        args
+            Coordinates to be inverted.
 
         kwargs : dict
             keyword arguments to be passed either to ``backward_transform``
@@ -284,15 +456,17 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         Returns
         -------
-        result : bool, numpy.ndarray
-           A single boolean value or an array of boolean values with `True`
-           indicating that the WCS footprint contains the coordinate
-           and `False` if input is outside the footprint.
+        result : bool
+            A single boolean value or an array of boolean values with `True`
+            indicating that the WCS footprint contains the coordinate
+            and `False` if input is outside the footprint.
 
         """
-        coords = self.invert(*args, **kwargs)
+        coords = self.invert(
+            *args, with_bounding_box=with_bounding_box, fill_value=fill_value, **kwargs
+        )
 
-        result = np.isfinite(coords)
+        result: npt.NDArray[np.bool_] = np.isfinite(coords)
         if self.input_frame.naxes > 1:
             result = np.all(result, axis=0)
 
@@ -300,11 +474,11 @@ class WCS(GWCSAPIMixin, Pipeline):
 
     def invert(
         self,
-        *args,
+        *args: LowLevelInput,
         with_bounding_box: bool = True,
         fill_value: float | np.number = np.nan,
         **kwargs,
-    ):
+    ) -> tuple[LowLevelInput, ...] | LowLevelInput:
         """
         Invert coordinates from output frame to input frame using analytical or
         user-supplied inverse. When neither analytical nor user-supplied
@@ -316,16 +490,16 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         Parameters
         ----------
-        args : float, array like, `~astropy.coordinates.SkyCoord` or `~astropy.units.Unit`
+        args
             Coordinates to be inverted. The number of arguments must be equal
             to the number of world coordinates given by ``world_n_dim``.
 
-        with_bounding_box : bool, optional
-             If `True` (default) values in the result which correspond to any
-             of the inputs being outside the bounding_box are set to
-             ``fill_value``.
+        with_bounding_box
+            If `True` (default) values in the result which correspond to any
+            of the inputs being outside the bounding_box are set to
+            ``fill_value``.
 
-        fill_value : float, optional
+        fill_value
             Output value for inputs outside the bounding_box (default is ``np.nan``).
 
         Other Parameters
@@ -336,50 +510,35 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         Returns
         -------
-        result : tuple or value
+        result : tuple
             Returns a tuple of scalar or array values for each axis. Unless
             ``input_frame.naxes == 1`` when it shall return the value.
             The return type will be `~astropy.units.Quantity` objects if the
             transform returns ``Quantity`` objects, else values.
 
-        """  # noqa: E501
+        """
         try:
             transform = self.backward_transform
         except NotImplementedError:
             transform = None
 
-        if is_high_level(*args, low_level_wcs=self):
-            message = "High Level objects are not supported with the native API. \
-                       Please use the `world_to_pixel` method."
-            raise TypeError(message)
+        unit_handler = _UnitHandler(args, transform, self.output_frame)
 
+        inputs = unit_handler.args
         if with_bounding_box and self.bounding_box is not None:
-            args = self.outside_footprint(args)
+            inputs = self.outside_footprint(inputs)
 
-        input_is_quantity, transform_uses_quantity = self._units_are_present(
-            args, transform
-        )
-
-        args = self._make_input_units_consistent(
-            transform,
-            *args,
-            frame=self.output_frame,
-            input_is_quantity=input_is_quantity,
-            transform_uses_quantity=transform_uses_quantity,
-        )
         if transform is not None:
             akwargs = {k: v for k, v in kwargs.items() if k not in _ITER_INV_KWARGS}
             result = transform(
-                *args,
+                *inputs,
                 with_bounding_box=with_bounding_box,
                 fill_value=fill_value,
                 **akwargs,
             )
         else:
-            # Always strip units for numerical inverse
-            args = self._remove_units_input(args, self.output_frame)
             result = self._numerical_inverse(
-                *args,
+                *inputs,
                 with_bounding_box=with_bounding_box,
                 fill_value=fill_value,
                 **kwargs,
@@ -388,19 +547,7 @@ class WCS(GWCSAPIMixin, Pipeline):
         if with_bounding_box and self.bounding_box is not None:
             result = self.out_of_bounds(result, fill_value=fill_value)
 
-        if self.input_frame is not None:
-            if self.input_frame.naxes == 1:
-                result = (result,)
-            result = self._make_output_units_consistent(
-                transform,
-                *result,
-                frame=self.input_frame,
-                input_is_quantity=input_is_quantity,
-                transform_uses_quantity=transform_uses_quantity,
-            )
-            if self.input_frame.naxes == 1:
-                return result[0]
-        return result
+        return unit_handler.handle_output(result, frame=self.input_frame)
 
     def outside_footprint(self, world_arrays):
         world_arrays = [copy(array) for array in world_arrays]
@@ -409,11 +556,12 @@ class WCS(GWCSAPIMixin, Pipeline):
         axes_phys_types = self.world_axis_physical_types
         footprint = self.footprint()
         not_numerical = False
-        if is_high_level(world_arrays[0], low_level_wcs=self):
+        if self.output_frame.is_high_level(*world_arrays):
             not_numerical = True
-            world_arrays = high_level_objects_to_values(
-                *world_arrays, low_level_wcs=self
+            world_arrays = _from_high_level_coordinates(
+                self.output_frame, *world_arrays, correct_1d=False
             )
+
         for axtyp in axes_types:
             ind = np.asarray(np.asarray(self.output_frame.axes_type) == axtyp)
 
@@ -440,9 +588,15 @@ class WCS(GWCSAPIMixin, Pipeline):
                     max_ax = axis_range[~m].min()
                     outside = (coord > min_ax) & (coord < max_ax)
                 else:
-                    coord_ = self._remove_quantity_output(
-                        world_arrays, self.output_frame
-                    )[idim]
+                    if len(world_arrays) == 1:
+                        coord_ = self._remove_quantity_frame(
+                            world_arrays[0], self.output_frame
+                        )
+                    else:
+                        coord_ = self._remove_quantity_frame(
+                            world_arrays, self.output_frame
+                        )[idim]
+
                     outside = (coord_ < min_ax) | (coord_ > max_ax)
                 if np.any(outside):
                     if np.isscalar(coord):
@@ -451,8 +605,8 @@ class WCS(GWCSAPIMixin, Pipeline):
                         coord[outside] = np.nan
                     world_arrays[idim] = coord
         if not_numerical:
-            world_arrays = values_to_high_level_objects(
-                *world_arrays, low_level_wcs=self
+            world_arrays = _to_high_level_coordinates(
+                self.output_frame, *world_arrays, correct_1d=False
             )
         return world_arrays
 
@@ -718,7 +872,7 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         """  # noqa: E501
         return self._numerical_inverse(
-            *self._remove_units_input(args, self.output_frame),
+            *self.output_frame.remove_units(args),
             tolerance=tolerance,
             maxiter=maxiter,
             adaptive=adaptive,
@@ -821,7 +975,7 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         return result
 
-    def _vectorized_fixed_point(
+    def _vectorized_fixed_point(  # noqa: PLR0917
         self,
         pix0,
         world,
@@ -1115,81 +1269,48 @@ class WCS(GWCSAPIMixin, Pipeline):
 
     def transform(
         self,
-        from_frame: str | CoordinateFrame,
-        to_frame: str | CoordinateFrame,
-        *args,
+        from_frame: str | CoordinateFrameProtocol,
+        to_frame: str | CoordinateFrameProtocol,
+        *args: float | np.ndarray,
         with_bounding_box: bool = True,
         fill_value: float | np.number = np.nan,
         **kwargs,
-    ):
+    ) -> tuple[LowLevelArray, ...] | LowLevelArray:
         """
         Transform positions between two frames.
 
         Parameters
         ----------
-        from_frame : str or `~gwcs.coordinate_frames.CoordinateFrame`
+        from_frame
             Initial coordinate frame.
-        to_frame : str, or instance of `~gwcs.coordinate_frames.CoordinateFrame`
+        to_frame
             Coordinate frame into which to transform.
-        args : float or array-like
+        args
             Inputs in ``from_frame``, separate inputs for each dimension.
-        with_bounding_box : bool, optional
+        with_bounding_box
             If True(default) values in the result which correspond to any of
             the inputs being outside the bounding_box are set to ``fill_value``.
-        fill_value : float, optional
+        fill_value
             Output value for inputs outside the bounding_box
             (default is np.nan).
         """
-        # Pull the steps and their indices from the pipeline
-        # -> this also turns the frame name strings into frame objects
-        from_step = self._get_step(from_frame)
-        to_step = self._get_step(to_frame)
-        transform = self.get_transform(from_step.step.frame, to_step.step.frame)
+        direction = self.pipeline_between(from_frame, to_frame)
 
-        if transform is None:
+        if direction is None:
             msg = f"No transformation found from {from_frame} to {to_frame}."
             raise ValueError(msg)
 
-        # If frames are of type ``str``, set the object to ``None``.
-        from_frame_obj = (
-            getattr(self, from_frame) if isinstance(from_frame, str) else from_frame
-        )
-        if isinstance(from_frame_obj, EmptyFrame):
-            from_frame_obj = None
+        if direction.forward:
+            return direction.wcs.evaluate(
+                *args,
+                with_bounding_box=with_bounding_box,
+                fill_value=fill_value,
+                **kwargs,
+            )
 
-        to_frame_obj = (
-            getattr(self, to_frame) if isinstance(to_frame, str) else to_frame
-        )
-        if isinstance(to_frame_obj, EmptyFrame):
-            to_frame_obj = None
-
-        input_is_quantity, transform_uses_quantity = self._units_are_present(
-            args, transform
-        )
-        args = self._make_input_units_consistent(
-            transform,
-            *args,
-            frame=from_frame_obj,
-            input_is_quantity=input_is_quantity,
-            transform_uses_quantity=transform_uses_quantity,
-        )
-
-        result = transform(
+        return direction.wcs.invert(
             *args, with_bounding_box=with_bounding_box, fill_value=fill_value, **kwargs
         )
-        if to_frame_obj is not None:
-            if to_frame_obj.naxes == 1:
-                result = (result,)
-            result = self._make_output_units_consistent(
-                transform,
-                *result,
-                frame=to_frame_obj,
-                input_is_quantity=input_is_quantity,
-                transform_uses_quantity=transform_uses_quantity,
-            )
-        if to_frame_obj is not None and to_frame_obj.naxes == 1:
-            return result[0]
-        return result
 
     @property
     def name(self) -> str:
@@ -1197,23 +1318,15 @@ class WCS(GWCSAPIMixin, Pipeline):
         return self._name
 
     @name.setter
-    def name(self, value):
+    def name(self, value: str) -> None:
         """Set the name for the WCS."""
         self._name = value
 
-    def _get_axes_indices(self):
-        try:
-            axes_ind = np.argsort(self.input_frame.axes_order)
-        except AttributeError:
-            # the case of a frame being a string
-            axes_ind = np.arange(self.forward_transform.n_inputs)
-        return axes_ind
-
-    def __str__(self):
+    def __str__(self) -> str:
         from astropy.table import Table
 
-        col1 = [step.frame for step in self._pipeline]
-        col2 = []
+        col1 = [str(step.frame) for step in self._pipeline]
+        col2: list[str | None] = []
         for item in self._pipeline[:-1]:
             model = item.transform
             if model is None:
@@ -1226,23 +1339,25 @@ class WCS(GWCSAPIMixin, Pipeline):
         t = Table([col1, col2], names=["From", "Transform"])
         return str(t)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (
             f"<WCS(output_frame={self.output_frame}, input_frame={self.input_frame}, "
             f"forward_transform={self.forward_transform})>"
         )
 
-    def footprint(self, bounding_box=None, center=False, axis_type="all"):
+    def footprint(
+        self, bounding_box=None, center=False, axis_type: AxisType | str | None = None
+    ):
         """
         Return the footprint in world coordinates.
 
         Parameters
         ----------
-        bounding_box : tuple of floats: (start, stop)
-            ``prop: bounding_box``
+        bounding_box : tuple
+            ``prop: bounding_box``, given as ``(start, stop)`` per axis.
         center : bool
             If `True` use the center of the pixel, otherwise use the corner.
-        axis_type : str
+        axis_type
             A supported ``output_frame.axes_type`` or ``"all"`` (default).
             One of [``'spatial'``, ``'spectral'``, ``'temporal'``] or a custom type.
 
@@ -1254,6 +1369,7 @@ class WCS(GWCSAPIMixin, Pipeline):
             is clockwise, starting from the bottom left corner.
 
         """
+        axis_type = AxisType.from_input("all" if axis_type is None else axis_type)
 
         def _order_clockwise(v):
             return np.asarray(
@@ -1273,17 +1389,19 @@ class WCS(GWCSAPIMixin, Pipeline):
         else:
             bb = bounding_box
 
+        if self.output_frame is None:
+            msg = "Footprint requires a defined output_frame."
+            raise ValueError(msg)
+
         all_spatial = all(t.lower() == "spatial" for t in self.output_frame.axes_type)
         if self.output_frame.naxes == 1:
             if isinstance(bb[0], u.Quantity):
                 bb = np.asarray([b.value for b in bb]) * bb[0].unit
             vertices = (bb,)
         elif all_spatial:
-            vertices = _order_clockwise(
-                [self._remove_units_input(b, self.input_frame) for b in bb]
-            )
+            vertices = _order_clockwise([self.input_frame.remove_units(b) for b in bb])
         else:
-            vertices = np.array(list(itertools.product(*bb))).T
+            vertices = np.array(list(itertools.product(*bb))).T  # type: ignore[assignment]
 
         # workaround an issue with bbox with quantity, interval needs to be a cquantity,
         # not a list of quantities strip units
@@ -1292,13 +1410,13 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         result = np.asarray(self.__call__(*vertices, with_bounding_box=False))
 
-        axis_type = axis_type.lower()
-        if axis_type == "spatial" and all_spatial:
+        if axis_type is AxisType.SPATIAL and all_spatial:
             return result.T
 
         if axis_type != "all":
             axtyp_ind = (
-                np.array([t.lower() for t in self.output_frame.axes_type]) == axis_type
+                np.array([AxisType.from_input(t) for t in self.output_frame.axes_type])
+                == axis_type
             )
             if not axtyp_ind.any():
                 msg = f'This WCS does not have axis of type "{axis_type}".'
@@ -1306,27 +1424,31 @@ class WCS(GWCSAPIMixin, Pipeline):
             if len(axtyp_ind) > 1:
                 result = np.asarray([(r.min(), r.max()) for r in result[axtyp_ind]])
 
-            if axis_type == "spatial":
+            if axis_type is AxisType.SPATIAL:
                 result = _order_clockwise(result)
             else:
                 result.sort()
                 result = np.squeeze(result)
+
         if self.output_frame.naxes == 1:
             return np.array([result]).T
+
         return result.T
 
-    def fix_inputs(self, fixed):
+    def fix_inputs(
+        self, fixed: dict[str | int, LowLevelArray | u.Quantity | float | np.number]
+    ) -> Self:
         """
         Return a new unique WCS by fixing inputs to constant values.
 
         Parameters
         ----------
-        fixed : dict
+        fixed
             Keyword arguments with fixed values corresponding to ``self.selector``.
 
         Returns
         -------
-        new_wcs : `WCS`
+        new_wcs : WCS
             A new unique WCS corresponding to the values in ``fixed``.
 
         Examples
@@ -1337,14 +1459,14 @@ class WCS(GWCSAPIMixin, Pipeline):
             ("x", "y")
 
         """
-        new_pipeline = []
-        step0 = self.pipeline[0]
-        new_transform = fix_inputs(step0[1], fixed)
-        new_pipeline.append((step0[0], new_transform))
-        new_pipeline.extend(self.pipeline[1:])
-        return self.__class__(new_pipeline)
+        return type(self)(
+            [
+                (self.pipeline[0].frame, fix_inputs(self.pipeline[0].transform, fixed)),
+                *self.pipeline[1:],
+            ]
+        )
 
-    def to_fits_sip(
+    def to_fits_sip(  # noqa: PLR0917
         self,
         bounding_box=None,
         max_pix_error=0.25,
@@ -1435,7 +1557,8 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         Returns
         -------
-        FITS header with all SIP WCS keywords
+        hdr : `~astropy.io.fits.Header`
+            FITS header with all SIP WCS keywords
 
         Raises
         ------
@@ -1472,7 +1595,7 @@ class WCS(GWCSAPIMixin, Pipeline):
             verbose=verbose,
         )
 
-    def _to_fits_sip(
+    def _to_fits_sip(  # noqa: PLR0917
         self,
         celestial_group,
         keep_axis_position,
@@ -1550,7 +1673,8 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         Returns
         -------
-        FITS header with all SIP WCS keywords
+        hdr : `~astropy.io.fits.Header`
+            FITS header with all SIP WCS keywords
 
         Raises
         ------
@@ -1639,9 +1763,7 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         first_bound = bounding_box[0][0]
         if isinstance(first_bound, u.Quantity):
-            bounding_box = [
-                self._remove_units_input(bb, self.input_frame) for bb in bounding_box
-            ]
+            bounding_box = [self.input_frame.remove_units(bb) for bb in bounding_box]
         bb_center = np.mean(bounding_box, axis=1)
 
         fixi_dict = {
@@ -1694,7 +1816,7 @@ class WCS(GWCSAPIMixin, Pipeline):
         # standard sampling:
         crpix_ = [crpix1, crpix2]
         if isinstance(crpix1, u.Quantity):
-            crpix_ = self._remove_units_input(crpix_, self.input_frame)
+            crpix_ = self.input_frame.remove_units(crpix_)
         u_grid, v_grid = make_sampling_grid(
             npoints, tuple(bounding_box[k] for k in input_axes), crpix=crpix_
         )
@@ -2187,7 +2309,7 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         return hdr, bin_table_hdu
 
-    def to_fits(
+    def to_fits(  # noqa: PLR0917
         self,
         bounding_box=None,
         max_pix_error=0.25,
@@ -2434,7 +2556,7 @@ class WCS(GWCSAPIMixin, Pipeline):
 
         return hdr, hdulist
 
-    def _to_fits_tab(
+    def _to_fits_tab(  # noqa: PLR0917
         self,
         hdr,
         world_axes_group,

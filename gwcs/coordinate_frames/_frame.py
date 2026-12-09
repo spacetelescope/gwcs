@@ -3,6 +3,7 @@
 
 from astropy import units as u
 
+from ._axis import AxisType
 from ._core import CoordinateFrame
 
 __all__ = ["Frame2D"]
@@ -14,30 +15,27 @@ class Frame2D(CoordinateFrame):
 
     Parameters
     ----------
-    axes_order : tuple of int
+    axes_order
         A dimension in the input data that corresponds to this axis.
-    unit : list of astropy.units.Unit
+    unit
         Unit for each axis.
-    axes_names : list
+    axes_names
         Names of the axes in this frame.
-    name : str
+    name
         Name of this frame.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0917
         self,
-        axes_order=(0, 1),
-        unit=(u.pix, u.pix),
-        axes_names=("x", "y"),
-        name=None,
-        axes_type=None,
-        axis_physical_types=None,
-    ):
+        axes_order: tuple[int, int] = (0, 1),
+        unit: tuple[u.Unit, u.Unit] = (u.pix, u.pix),
+        axes_names: tuple[str, str] = ("x", "y"),
+        name: str | None = None,
+        axes_type: tuple[AxisType | str, AxisType | str] | None = None,
+        axis_physical_types: tuple[str | None, str | None] | None = None,
+    ) -> None:
         if axes_type is None:
-            axes_type = ["SPATIAL", "SPATIAL"]
-        pht = axis_physical_types or self._default_axis_physical_types(
-            axes_names, axes_type
-        )
+            axes_type = (AxisType.SPATIAL, AxisType.SPATIAL)
 
         super().__init__(
             naxes=2,
@@ -46,13 +44,10 @@ class Frame2D(CoordinateFrame):
             name=name,
             axes_names=axes_names,
             unit=unit,
-            axis_physical_types=pht,
+            axis_physical_types=axis_physical_types
+            or (
+                axes_names
+                if (axes_names is not None and all(axes_names))
+                else axes_type
+            ),
         )
-
-    def _default_axis_physical_types(self, axes_names, axes_type):
-        if axes_names is not None and all(axes_names):
-            ph_type = axes_names
-        else:
-            ph_type = axes_type
-
-        return tuple(f"custom:{t}" for t in ph_type)

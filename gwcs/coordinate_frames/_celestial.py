@@ -1,7 +1,16 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from astropy import coordinates as coord
 from astropy import units as u
 
+from ._axis import AxisType
+from ._base import WorldAxisObjectClass, WorldAxisObjectComponent
 from ._core import CoordinateFrame
+
+if TYPE_CHECKING:
+    from gwcs.typing import AstropyBuiltInFrame
 
 __all__ = ["CelestialFrame"]
 
@@ -19,50 +28,55 @@ class CelestialFrame(CoordinateFrame):
 
     Parameters
     ----------
-    axes_order : tuple of int
+    axes_order
         A dimension in the input data that corresponds to this axis.
-    reference_frame : astropy.coordinates.builtin_frames
+    reference_frame
         A reference frame.
-    unit : str or units.Unit instance or iterable of those
+    unit
         Units on axes.
-    axes_names : list
+    axes_names
         Names of the axes in this frame.
-    name : str
+    name
         Name of this frame.
-    axis_physical_types : list
+    axis_physical_types
         The UCD 1+ physical types for the axes, in frame order (lon, lat).
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0917
         self,
-        axes_order=None,
-        reference_frame=None,
-        unit=None,
-        axes_names=None,
-        name=None,
-        axis_physical_types=None,
-    ):
+        axes_order: tuple[int, ...] | None = None,
+        reference_frame: AstropyBuiltInFrame | None = None,
+        unit: tuple[u.Unit, ...] | None = None,
+        axes_names: tuple[str, ...] | None = None,
+        name: str | None = None,
+        axis_physical_types: tuple[str | None, ...] | None = None,
+    ) -> None:
         if (
             reference_frame is not None
             and not isinstance(reference_frame, str)
             and reference_frame.name.upper() in STANDARD_REFERENCE_FRAMES
+            and axes_names is None
         ):
-            _axes_names = list(reference_frame.representation_component_names.values())
+            _axes_names: list[str] = list(
+                reference_frame.representation_component_names.values()
+            )
             if "distance" in _axes_names:
                 _axes_names.remove("distance")
-            if axes_names is None:
-                axes_names = _axes_names
+
+            axes_names = tuple(_axes_names)
 
         naxes = len(axes_names) if axes_names is not None else 2
 
         self.native_axes_order = tuple(range(naxes))
         if axes_order is None:
             axes_order = self.native_axes_order
+
         if unit is None:
             unit = tuple([u.degree] * naxes)
-        axes_type = ["SPATIAL"] * naxes
 
-        pht = axis_physical_types or self._default_axis_physical_types(
+        axes_type = (AxisType.SPATIAL,) * naxes
+
+        pht = axis_physical_types or self._default_axis_physical_types_reference_frame(
             reference_frame, axes_names
         )
         super().__init__(
@@ -76,24 +90,32 @@ class CelestialFrame(CoordinateFrame):
             axis_physical_types=pht,
         )
 
-    def _default_axis_physical_types(self, reference_frame, axes_names):
+    def _default_axis_physical_types_reference_frame(
+        self,
+        reference_frame: AstropyBuiltInFrame | None,
+        axes_names: tuple[str, ...] | None,
+    ) -> tuple[str, ...] | None:
         if isinstance(reference_frame, coord.Galactic):
             return "pos.galactic.lon", "pos.galactic.lat"
+
         if isinstance(
             reference_frame,
             coord.GeocentricTrueEcliptic | coord.GCRS | coord.PrecessedGeocentric,
         ):
             return "pos.bodyrc.lon", "pos.bodyrc.lat"
+
         if isinstance(reference_frame, coord.builtin_frames.BaseRADecFrame):
             return "pos.eq.ra", "pos.eq.dec"
+
         if isinstance(reference_frame, coord.builtin_frames.BaseEclipticFrame):
             return "pos.ecliptic.lon", "pos.ecliptic.lat"
-        return tuple(f"custom:{t}" for t in axes_names)
+
+        return axes_names
 
     @property
-    def world_axis_object_classes(self):
+    def world_axis_object_classes(self) -> dict[str, WorldAxisObjectClass]:
         return {
-            "celestial": (
+            "celestial": WorldAxisObjectClass(
                 coord.SkyCoord,
                 (),
                 {"frame": self.reference_frame, "unit": self._prop.unit},
@@ -101,8 +123,12 @@ class CelestialFrame(CoordinateFrame):
         }
 
     @property
-    def _native_world_axis_object_components(self):
+    def _native_world_axis_object_components(self) -> list[WorldAxisObjectComponent]:
         return [
-            ("celestial", 0, lambda sc: sc.spherical.lon.to_value(self._prop.unit[0])),
-            ("celestial", 1, lambda sc: sc.spherical.lat.to_value(self._prop.unit[1])),
+            WorldAxisObjectComponent(
+                "celestial", 0, lambda sc: sc.spherical.lon.to_value(self._prop.unit[0])
+            ),
+            WorldAxisObjectComponent(
+                "celestial", 1, lambda sc: sc.spherical.lat.to_value(self._prop.unit[1])
+            ),
         ]

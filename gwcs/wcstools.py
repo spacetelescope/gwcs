@@ -1,3 +1,7 @@
+"""
+This module contains utility functions for working with GWCS's WCS objects.
+"""
+
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 import functools
 import warnings
@@ -9,7 +13,14 @@ from astropy.modeling import fitting, models, projections
 from astropy.modeling.bounding_box import CompoundBoundingBox, ModelBoundingBox
 from astropy.modeling.core import Model
 
-from .coordinate_frames import CelestialFrame, CompositeFrame, Frame2D, SpectralFrame
+from .coordinate_frames import (
+    AxisType,
+    CelestialFrame,
+    CompositeFrame,
+    CoordinateFrame,
+    Frame2D,
+    SpectralFrame,
+)
 from .utils import (
     UnsupportedProjectionError,
     UnsupportedTransformError,
@@ -19,7 +30,7 @@ from .utils import (
 __all__ = ["grid_from_bounding_box", "wcs_from_fiducial", "wcs_from_points"]
 
 
-def wcs_from_fiducial(
+def wcs_from_fiducial(  # noqa: PLR0917
     fiducial,
     coordinate_frame=None,
     projection=None,
@@ -40,7 +51,7 @@ def wcs_from_fiducial(
             A location on the sky in some standard coordinate system.
             A Quantity with spectral units.
             A list of the above.
-    coordinate_frame : ~gwcs.coordinate_frames.CoordinateFrame`
+    coordinate_frame : `~gwcs.coordinate_frames.CoordinateFrameProtocol`
         The output coordinate frame.
         If fiducial is not an instance of `~astropy.coordinates.SkyCoord`,
         ``coordinate_frame`` is required.
@@ -57,10 +68,11 @@ def wcs_from_fiducial(
         The bounding box over which the WCS is valid.
         It is a tuple of tuples of size 2 where each tuple
         represents a range of (low, high) values. The ``bounding_box`` is in the
-        order of the axes, `~gwcs.coordinate_frames.CoordinateFrame.axes_order`.
+        order of the axes,
+        `~gwcs.coordinate_frames._LegacyCoordinateFrameProtocol.axes_order`.
         For two inputs and axes_order(0, 1) the bounding box is
         ((xlow, xhigh), (ylow, yhigh)).
-    input_frame : ~gwcs.coordinate_frames.CoordinateFrame`
+    input_frame : `~gwcs.coordinate_frames.CoordinateFrameProtocol`
         The input coordinate frame.
     """
     from .wcs import WCS
@@ -112,8 +124,16 @@ def wcs_from_fiducial(
             )
             raise ValueError(msg)
         forward_transform.bounding_box = bounding_box[::-1]
+
     if input_frame is None:
-        input_frame = "detector"
+        input_frame = CoordinateFrame(
+            naxes=forward_transform.n_inputs,
+            axes_type=(AxisType.SPATIAL,) * forward_transform.n_inputs,
+            axes_order=tuple(range(forward_transform.n_inputs)),
+            name="detector",
+            unit=(None,) * forward_transform.n_inputs,
+        )
+
     return WCS(
         output_frame=coordinate_frame,
         input_frame=input_frame,
@@ -172,6 +192,9 @@ def grid_from_bounding_box(bounding_box, step=1, center=True, selector=None):
           ``bbox`` describes the edges of an image the indexing includes
           only pixels within the image.
 
+    The bounding_box is in order of X, Y [, Z] and the output will be in the
+    same order.
+
     Parameters
     ----------
     bounding_box : tuple | ~astropy.modeling.bounding_box.ModelBoundingBox | ~astropy.modeling.bounding_box.CompoundBoundingBox
@@ -179,12 +202,10 @@ def grid_from_bounding_box(bounding_box, step=1, center=True, selector=None):
     step : scalar or tuple
         Step size for grid in each dimension.  Scalar applies to all dimensions.
     center : bool
+        If `True` use the center of the pixel, otherwise use the corner.
     selector : tuple | None
         If selector is set then it must be a selector tuple and bounding_box must
         be a CompoundBoundingBox.
-
-    The bounding_box is in order of X, Y [, Z] and the output will be in the
-    same order.
 
     Examples
     --------
@@ -261,7 +282,7 @@ def grid_from_bounding_box(bounding_box, step=1, center=True, selector=None):
     return grid
 
 
-def wcs_from_points(
+def wcs_from_points(  # noqa: PLR0917
     xy,
     world_coords,
     proj_point="center",
@@ -285,7 +306,7 @@ def wcs_from_points(
 
     Parameters
     ----------
-    xy : tuple of 2 ndarrays
+    xy : tuple
         Points in the input coordinate frame - x, y inputs.
     world_coords : `~astropy.coordinates.SkyCoord`
         Points in the output coordinate frame.
