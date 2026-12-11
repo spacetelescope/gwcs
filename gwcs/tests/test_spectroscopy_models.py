@@ -553,6 +553,153 @@ def test_grism_spectral_transform_in_gwcs():
     assert u.allclose(world, transform(pixels))
 
 
+# Parameter sets used to check the pixel <-> wavelength relation in both
+# directions: every PV term set, and only PV0-PV2 (identity grism terms).
+ALL_GRISM_TERMS = {
+    "reference_pixel": 217.0 * u.pix,
+    "reference_wavelength": 854.1738582455826 * u.nm,
+    "dispersion": 0.0022975580183395555 * u.nm / u.pix,
+    "groove_density": 23000.0 / u.m,
+    "spectral_order": 90,
+    "incident_angle": 65.696 * u.deg,
+    "refractive_index": 1.25,
+    "refractive_index_derivative": 1000.0 / u.m,
+    "out_of_plane_angle": 1.5 * u.deg,
+    "camera_angle": 0.8 * u.deg,
+}
+GRATING_ONLY = {
+    "reference_pixel": 500.0 * u.pix,
+    "reference_wavelength": 589.6 * u.nm,
+    "dispersion": 0.0013 * u.nm / u.pix,
+    "groove_density": 316000.0 / u.m,
+    "spectral_order": 10,
+    "incident_angle": 73.1 * u.deg,
+    "refractive_index": 1,
+    "refractive_index_derivative": 0 / u.m,
+    "out_of_plane_angle": 0 * u.deg,
+    "camera_angle": 0 * u.deg,
+}
+GRISM_PARAMETER_SETS = [
+    pytest.param(ALL_GRISM_TERMS, id="all_grism_terms"),
+    pytest.param(GRATING_ONLY, id="grating_only"),
+]
+
+
+def _grism_spectral_transform(params):
+    """Build the pixel-to-wavelength transform for a FITS -GRA/-GRI axis."""
+    wavelength = sp.WavelengthFromGrismEquation(
+        groove_density=params["groove_density"],
+        spectral_order=params["spectral_order"],
+        reference_wavelength=params["reference_wavelength"],
+        refractive_index=params["refractive_index"],
+        refractive_index_derivative=params["refractive_index_derivative"],
+        out_of_plane_angle=params["out_of_plane_angle"],
+    )
+    return (
+        Mapping((0, 0))
+        | (
+            Const1D(np.sin(params["incident_angle"]))
+            & sp.RefractedAngleSineModel(**params)
+        )
+        | wavelength
+    )
+
+
+@pytest.mark.parametrize("params", GRISM_PARAMETER_SETS)
+def test_pixel_from_grism_wavelength_inverts_transform(params):
+    """
+    Given: a grism pixel-to-wavelength transform built from Quantity parameters
+    When: pixels are mapped to wavelength and back through PixelFromGrismWavelength
+    Then: the original pixels are recovered, in u.pix
+    """
+    transform = _grism_spectral_transform(params)
+    inverse = sp.PixelFromGrismWavelength(**params)
+    pixels = np.array([0.0, 100.0, 217.0, 300.0, 511.0, 999.0]) * u.pix
+
+    recovered = inverse(transform(pixels))
+
+    assert recovered.unit == u.pix
+    assert u.allclose(recovered, pixels, atol=1e-8 * u.pix)
+
+
+def test_pixel_from_grism_wavelength_reference_wavelength_maps_to_reference_pixel():
+    """
+    Given: a PixelFromGrismWavelength model
+    When: it is evaluated at the reference wavelength
+    Then: it returns the reference pixel
+    """
+    inverse = sp.PixelFromGrismWavelength(**ALL_GRISM_TERMS)
+
+    result = inverse(ALL_GRISM_TERMS["reference_wavelength"])
+
+    assert u.allclose(result, ALL_GRISM_TERMS["reference_pixel"])
+
+
+def test_pixel_from_grism_wavelength_bare_numbers():
+    """
+    Given: a PixelFromGrismWavelength model built from plain numbers (lengths in m,
+           angles in rad)
+    When: it is evaluated at plain-number wavelengths
+    Then: it returns plain-number pixels at the hand-derived positions
+    """
+    # A 2e6 /m first-order grating at 30 deg incidence refracts the 500 nm
+    # reference wavelength at 30 deg, and refracts at 45 deg the wavelength
+    # with G * lambda = sin(30 deg) + sin(45 deg). This dispersion puts that
+    # 15 deg change in refracted angle exactly one pixel from the reference.
+    groove_density = 2e6
+    params = {
+        "reference_pixel": 10,
+        "reference_wavelength": 5e-7,
+        "dispersion": np.tan(np.pi / 12) * np.cos(np.pi / 6) / groove_density,
+        "groove_density": groove_density,
+        "spectral_order": 1,
+        "incident_angle": np.pi / 6,
+    }
+    wavelengths = np.array([5e-7, (0.5 + np.sqrt(2) / 2) / groove_density])
+
+    pixels = sp.PixelFromGrismWavelength(**params)(wavelengths)
+
+    assert not isinstance(pixels, u.Quantity)
+    assert_allclose(pixels, [10.0, 11.0])
+
+
+def test_pixel_from_grism_wavelength_unphysical_wavelength_is_nan():
+    """
+    Given: a PixelFromGrismWavelength model
+    When: it is evaluated at a wavelength with no physical refracted ray
+    Then: it returns NaN rather than raising or warning
+    """
+    inverse = sp.PixelFromGrismWavelength(**ALL_GRISM_TERMS)
+
+    result = inverse([854.17, 5000.0] * u.nm)
+
+    assert np.isfinite(result[0])
+    assert np.isnan(result[1])
+
+
+def test_grism_spectral_transform_in_gwcs_roundtrip():
+    """
+    Given: a gWCS whose grism spectral transform has PixelFromGrismWavelength as
+           its inverse
+    When: pixels are mapped to world coordinates and back with the high-level API
+    Then: the original pixels are recovered
+    """
+    transform = _grism_spectral_transform(GRATING_ONLY)
+    transform.inverse = sp.PixelFromGrismWavelength(**GRATING_ONLY)
+    pixel_frame = cf.CoordinateFrame(
+        naxes=1, axes_type=("SPECTRAL",), axes_order=(0,), unit=(u.pix,), name="pixel"
+    )
+    spectral_frame = cf.SpectralFrame(
+        unit=(u.nm,), axes_names=("wavelength",), name="spectral"
+    )
+    wcs = GWCS([(pixel_frame, transform), (spectral_frame, None)])
+    pixels = np.array([0.0, 100.0, 500.0, 700.0, 999.0])
+
+    recovered = wcs.world_to_pixel(wcs.pixel_to_world(pixels))
+
+    assert_allclose(recovered, pixels, atol=1e-8)
+
+
 @pytest.mark.parametrize(
     ("wavelength", "n"), [(1, 1.43079543), (2, 1.42575377), (5, 1.40061966)]
 )
