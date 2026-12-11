@@ -1,0 +1,2 @@
+Bugfix for tabular model units when used in a compound model. This should also fix
+issues of this when used in other compound models.
