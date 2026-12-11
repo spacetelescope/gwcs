@@ -2455,7 +2455,7 @@ def test_quantity_compound_tabular(tabular_uses_quantities):
 
     assert w.pixel_to_world_values(2, 1) == (2.0, 1.0)
     assert w.world_to_pixel_values(2, 1) == (2.0, 1.0)
-    assert w.pixel_to_world(2 * u.pix, 1 * u.pix) == [2.0 * u.Hz, 1.0 * u.Hz]
+    assert w.pixel_to_world(2 * u.pix, 1 * u.pix) == (2.0 * u.Hz, 1.0 * u.Hz)
     assert w.world_to_pixel(2 * u.Hz, 1 * u.Hz) == (2.0, 1.0)
 
 
@@ -2500,5 +2500,5 @@ def test_quantity_compound_tabular_2d(tabular_uses_quantities):
 
     assert w.pixel_to_world_values(2, 1) == (2.0, 1.0)
     assert w.world_to_pixel_values(2, 1) == (2.0, 1.0)
-    assert w.pixel_to_world(2 * u.pix, 1 * u.pix) == [2.0 * u.Hz, 1.0 * u.Hz]
+    assert w.pixel_to_world(2 * u.pix, 1 * u.pix) == (2.0 * u.Hz, 1.0 * u.Hz)
     assert w.world_to_pixel(2 * u.Hz, 1 * u.Hz) == (2.0, 1.0)
