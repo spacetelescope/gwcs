@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Self, overload
 import astropy.units as u
 import numpy as np
 from astropy.io import fits
-from astropy.modeling import Model, fix_inputs, projections
+from astropy.modeling import CompoundModel, Model, fix_inputs, projections
 from astropy.modeling.bounding_box import ModelBoundingBox as Bbox
 from astropy.modeling.models import (
     Identity,
@@ -196,30 +196,7 @@ class _UnitHandler:
         # Determine if the inputs are quantities
         input_is_quantity = any(isinstance(a, u.Quantity) for a in inputs)
 
-        # Determine if the transform uses quantities
-        #   This complexity is due to the fact that Tabular models have a bug
-        #   in astropy
-        if isinstance(transform, (Tabular1D, Tabular2D)):
-            transform_uses_quantity = (
-                isinstance(transform.lookup_table, u.Quantity)
-                or transform.input_units_equivalencies is not None
-            )
-
-        # Note that upstream changes in astropy are planned to make parameterless
-        #   models that have no parameters be able to set uses_quantity on their
-        #   own. It is an ongoing discussion in astropy about whether Identity
-        #   should be considered to use quantities or not (as there are other
-        #   models like Scale and Shift that can be setup to effectively be an
-        #   Identity and they make it clear when they use quantities or not).
-        #   For now, we will assume that Identity does not use quantities, as that
-        #   is the most common expected behavior of downstream users of GWCS.
-        elif isinstance(transform, Identity) or (
-            transform is not None and len(transform.parameters) == 0
-        ):
-            transform_uses_quantity = False
-
-        else:
-            transform_uses_quantity = transform is not None and transform.uses_quantity
+        transform_uses_quantity = self._transform_uses_quantity(transform)
 
         # Using input_is_quantity and transform_uses_quantity, we determine if we
         #   need to add or remove units from the inputs to make them compatible
@@ -270,6 +247,46 @@ class _UnitHandler:
         else:
             self.args = frame.remove_units(inputs)
             self._add_units = True
+
+    def _transform_uses_quantity(self, transform: Model | None) -> bool:
+        """
+        Determine if the given transform uses quantities.
+
+        Note
+        ----
+        This method is to handle annoying bugs in astropy modeling that makes it
+        so that model.uses_quantity is unreliable for its intended purpose.
+        """
+        # We need to handle the CompoundModel separately because it combines two
+        #   and it can get confused
+        if isinstance(transform, CompoundModel):
+            return self._transform_uses_quantity(
+                transform.left
+            ) or self._transform_uses_quantity(transform.right)
+
+        # Determine if the transform uses quantities
+        #   This complexity is due to the fact that Tabular models have a bug
+        #   in astropy
+        if isinstance(transform, (Tabular1D, Tabular2D)):
+            return (
+                isinstance(transform.lookup_table, u.Quantity)
+                or transform.input_units_equivalencies is not None
+            )
+
+        # Note that upstream changes in astropy are planned to make parameterless
+        #   models that have no parameters be able to set uses_quantity on their
+        #   own. It is an ongoing discussion in astropy about whether Identity
+        #   should be considered to use quantities or not (as there are other
+        #   models like Scale and Shift that can be setup to effectively be an
+        #   Identity and they make it clear when they use quantities or not).
+        #   For now, we will assume that Identity does not use quantities, as that
+        #   is the most common expected behavior of downstream users of GWCS.
+        if isinstance(transform, Identity) or (
+            transform is not None and len(transform.parameters) == 0
+        ):
+            return False
+
+        return transform is not None and transform.uses_quantity
 
     def _handle_output_type(
         self, *outputs: LowLevelInput, frame: CoordinateFrameProtocol
