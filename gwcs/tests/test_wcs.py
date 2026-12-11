@@ -2418,3 +2418,87 @@ def test_identity_quantity_issues():
 
     assert gw(2) == 2
     assert gw(2 * u.pix) == 2 * u.nm
+
+
+@pytest.mark.parametrize(
+    "tabular_uses_quantities",
+    [
+        pytest.param(True, id="quantity-tabular"),
+        pytest.param(False, id="unitless-tabular"),
+    ],
+)
+def test_quantity_compound_tabular(tabular_uses_quantities):
+    """
+    Ensure compound Tabular models handle quantities with unitful or unitless tables.
+
+    Bugfix check for #782
+    """
+    points = np.arange(4)
+    lookup_table = np.arange(4)
+    if tabular_uses_quantities:
+        points = points * u.pix
+        lookup_table = lookup_table * u.Hz
+
+    tab_unit = models.Tabular1D(points=points, lookup_table=lookup_table)
+    fwd = tab_unit & tab_unit
+
+    w = wcs.WCS(
+        forward_transform=fwd,
+        input_frame=cf.CoordinateFrame(2, ("CUSTOM",) * 2, (0, 1), unit=(u.pix,) * 2),
+        output_frame=cf.CompositeFrame(
+            [
+                cf.CoordinateFrame(1, ("CUSTOM",), (0,), unit=(u.Hz,)),
+                cf.CoordinateFrame(1, ("CUSTOM",), (1,), unit=(u.Hz,)),
+            ]
+        ),
+    )
+
+    assert w.pixel_to_world_values(2, 1) == (2.0, 1.0)
+    assert w.world_to_pixel_values(2, 1) == (2.0, 1.0)
+    assert w.pixel_to_world(2 * u.pix, 1 * u.pix) == [2.0 * u.Hz, 1.0 * u.Hz]
+    assert w.world_to_pixel(2 * u.Hz, 1 * u.Hz) == (2.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    "tabular_uses_quantities",
+    [
+        pytest.param(True, id="quantity-tabular"),
+        pytest.param(False, id="unitless-tabular"),
+    ],
+)
+def test_quantity_compound_tabular_2d(tabular_uses_quantities):
+    """Check quantity handling for compound Tabular2D models and their inverse."""
+    points = np.arange(4)
+    x_table, y_table = np.meshgrid(points, points, indexing="ij")
+    pixel_points = points * u.pix if tabular_uses_quantities else points
+    world_points = points * u.Hz if tabular_uses_quantities else points
+    world_x = x_table * u.Hz if tabular_uses_quantities else x_table
+    world_y = y_table * u.Hz if tabular_uses_quantities else y_table
+    pixel_x = x_table * u.pix if tabular_uses_quantities else x_table
+    pixel_y = y_table * u.pix if tabular_uses_quantities else y_table
+
+    forward = models.Mapping((0, 1, 0, 1)) | (
+        models.Tabular2D(points=(pixel_points, pixel_points), lookup_table=world_x)
+        & models.Tabular2D(points=(pixel_points, pixel_points), lookup_table=world_y)
+    )
+    # Tabular2D has no built-in inverse.
+    forward.inverse = models.Mapping((0, 1, 0, 1)) | (
+        models.Tabular2D(points=(world_points, world_points), lookup_table=pixel_x)
+        & models.Tabular2D(points=(world_points, world_points), lookup_table=pixel_y)
+    )
+
+    w = wcs.WCS(
+        forward_transform=forward,
+        input_frame=cf.CoordinateFrame(2, ("CUSTOM",) * 2, (0, 1), unit=(u.pix,) * 2),
+        output_frame=cf.CompositeFrame(
+            [
+                cf.CoordinateFrame(1, ("CUSTOM",), (0,), unit=(u.Hz,)),
+                cf.CoordinateFrame(1, ("CUSTOM",), (1,), unit=(u.Hz,)),
+            ]
+        ),
+    )
+
+    assert w.pixel_to_world_values(2, 1) == (2.0, 1.0)
+    assert w.world_to_pixel_values(2, 1) == (2.0, 1.0)
+    assert w.pixel_to_world(2 * u.pix, 1 * u.pix) == [2.0 * u.Hz, 1.0 * u.Hz]
+    assert w.world_to_pixel(2 * u.Hz, 1 * u.Hz) == (2.0, 1.0)
