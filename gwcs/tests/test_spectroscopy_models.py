@@ -1,12 +1,14 @@
 import astropy.units as u
 import numpy as np
 import pytest
-from astropy.modeling.models import Identity
+from astropy.modeling.models import Const1D, Identity, Mapping
 from astropy.wcs import WCS
 from numpy.testing import assert_allclose
 
+from gwcs import coordinate_frames as cf
 from gwcs import geometry
 from gwcs import spectroscopy as sp
+from gwcs.wcs import WCS as GWCS
 
 
 def test_angles_grating_equation():
@@ -452,6 +454,103 @@ def test_wavelength_grism_equation_matches_astropy():
     assert_allclose(
         result.to_value(u.nm), expected.to_value(u.nm), rtol=1e-10, atol=1e-10
     )
+
+
+# The same grating and detector geometry given as plain numbers (lengths in m,
+# angles in radians) and as Quantities.
+GRISM_PLAIN_PARAMETERS = {
+    "reference_wavelength": 854.1738582455826e-9,
+    "dispersion": 0.0022975580183395555e-9,
+    "groove_density": 23000.0,
+    "spectral_order": 90,
+    "incident_angle": np.deg2rad(65.696),
+}
+GRISM_QUANTITY_PARAMETERS = {
+    "reference_wavelength": 854.1738582455826 * u.nm,
+    "dispersion": 0.0022975580183395555 * u.nm / u.pix,
+    "groove_density": 23000.0 / u.m,
+    "spectral_order": 90,
+    "incident_angle": 65.696 * u.deg,
+    "refractive_index_derivative": 0 / u.m,
+}
+
+
+@pytest.mark.parametrize(
+    "pixel_unit",
+    [pytest.param(1, id="pixel_plain"), pytest.param(u.pix, id="pixel_pix")],
+)
+@pytest.mark.parametrize(
+    "reference_pixel_unit",
+    [
+        pytest.param(1, id="reference_pixel_plain"),
+        pytest.param(u.pix, id="reference_pixel_pix"),
+    ],
+)
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        pytest.param(GRISM_PLAIN_PARAMETERS, id="parameters_plain"),
+        pytest.param(GRISM_QUANTITY_PARAMETERS, id="parameters_quantity"),
+    ],
+)
+def test_refracted_angle_sine_model_unit_combinations(
+    pixel_unit, reference_pixel_unit, parameters
+):
+    """
+    Given: a RefractedAngleSineModel whose reference pixel, and the pixels it is
+           evaluated at, are each plain numbers or in u.pix, with plain-number or
+           Quantity parameters
+    When: the model is evaluated
+    Then: every combination gives the same result as plain numbers throughout
+    """
+    pixels = np.array([0.0, 100.0, 217.0, 300.0, 511.0])
+    expected = sp.RefractedAngleSineModel(
+        reference_pixel=217.0, **GRISM_PLAIN_PARAMETERS
+    )(pixels)
+    model = sp.RefractedAngleSineModel(
+        reference_pixel=217.0 * reference_pixel_unit, **parameters
+    )
+
+    result = model(pixels * pixel_unit)
+
+    assert_allclose(u.Quantity(result).to_value(u.one), expected, rtol=1e-12)
+
+
+def test_grism_spectral_transform_in_gwcs():
+    """
+    Given: a gWCS whose spectral transform is built from RefractedAngleSineModel
+           and WavelengthFromGrismEquation with Quantity parameters
+    When: pixels are mapped to world coordinates with the high-level gWCS API,
+          which passes pixel coordinates in u.pix
+    Then: the result matches evaluating the transform on plain-number pixels
+    """
+    incident_angle = GRISM_QUANTITY_PARAMETERS["incident_angle"]
+    refracted_angle_sine = sp.RefractedAngleSineModel(
+        reference_pixel=217, **GRISM_QUANTITY_PARAMETERS
+    )
+    wavelength = sp.WavelengthFromGrismEquation(
+        groove_density=GRISM_QUANTITY_PARAMETERS["groove_density"],
+        spectral_order=GRISM_QUANTITY_PARAMETERS["spectral_order"],
+        reference_wavelength=GRISM_QUANTITY_PARAMETERS["reference_wavelength"],
+        refractive_index_derivative=0 / u.m,
+    )
+    transform = (
+        Mapping((0, 0))
+        | (Const1D(np.sin(incident_angle)) & refracted_angle_sine)
+        | wavelength
+    )
+    pixel_frame = cf.CoordinateFrame(
+        naxes=1, axes_type=("SPECTRAL",), axes_order=(0,), unit=(u.pix,), name="pixel"
+    )
+    spectral_frame = cf.SpectralFrame(
+        unit=(u.nm,), axes_names=("wavelength",), name="spectral"
+    )
+    wcs = GWCS([(pixel_frame, transform), (spectral_frame, None)])
+    pixels = np.array([0.0, 100.0, 217.0, 300.0, 511.0])
+
+    world = wcs.pixel_to_world(pixels)
+
+    assert u.allclose(world, transform(pixels))
 
 
 @pytest.mark.parametrize(
