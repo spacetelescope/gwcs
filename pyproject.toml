@@ -8,7 +8,10 @@ dependencies = [
   "astropy >= 7.0",
   "numpy>=2.0",
   "scipy>=1.14.1",
-  "asdf_wcs_schemas >= 0.5.0",
+  # TMP: install the refracted_angle_sine and pixel_from_grism_wavelength schemas
+  # from asdf-format/asdf-wcs-schemas#<PR> until they are released.
+  # Replace with "asdf_wcs_schemas >= <that release>" before merging.
+  "asdf_wcs_schemas @ git+https://github.com/A-Derks/asdf-wcs-schemas.git@grism-schemas",
   "asdf-astropy >= 0.8.0",
 ]
 license-files = ["licenses/LICENSE.rst"]

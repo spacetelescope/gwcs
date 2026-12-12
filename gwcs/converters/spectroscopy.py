@@ -11,6 +11,8 @@ from astropy import units as u
 
 __all__ = [
     "GratingEquationConverter",
+    "PixelFromGrismWavelengthConverter",
+    "RefractedAngleSineConverter",
     "SellmeierGlassConverter",
     "SellmeierZemaxConverter",
     "Snell3DConverter",
@@ -185,3 +187,46 @@ class GratingEquationConverter(TransformConverterBase):
             msg = f"Can't serialize an instance of {model.__class__.__name__}"
             raise TypeError(msg)
         return node
+
+
+class _GrismPixelModelConverter(TransformConverterBase):
+    """
+    Shared converter logic for the grism models with a pixel input or output.
+
+    `~gwcs.spectroscopy.RefractedAngleSineModel` and
+    `~gwcs.spectroscopy.PixelFromGrismWavelength` take the same parameters.
+    Every parameter is written, including those at their default values, so
+    that identity-valued Quantity parameters keep their units on read.
+    """
+
+    def _model_class(self):
+        raise NotImplementedError
+
+    def from_yaml_tree_transform(self, node, tag, ctx):
+        model_class = self._model_class()
+        return model_class(**{name: node[name] for name in model_class.param_names})
+
+    def to_yaml_tree_transform(self, model, tag, ctx):
+        return {
+            name: parameter_to_value(getattr(model, name)) for name in model.param_names
+        }
+
+
+class RefractedAngleSineConverter(_GrismPixelModelConverter):
+    tags = ("tag:stsci.edu:gwcs/refracted_angle_sine-*",)
+    types = ("gwcs.spectroscopy.RefractedAngleSineModel",)
+
+    def _model_class(self):
+        from gwcs.spectroscopy import RefractedAngleSineModel
+
+        return RefractedAngleSineModel
+
+
+class PixelFromGrismWavelengthConverter(_GrismPixelModelConverter):
+    tags = ("tag:stsci.edu:gwcs/pixel_from_grism_wavelength-*",)
+    types = ("gwcs.spectroscopy.PixelFromGrismWavelength",)
+
+    def _model_class(self):
+        from gwcs.spectroscopy import PixelFromGrismWavelength
+
+        return PixelFromGrismWavelength
