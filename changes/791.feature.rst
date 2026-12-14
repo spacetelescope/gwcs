@@ -1,0 +1,1 @@
+Remove the ci-watson dependency from the test requirements in pyproject.toml.
