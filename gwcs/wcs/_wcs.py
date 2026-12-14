@@ -257,6 +257,10 @@ class _UnitHandler:
         This method is to handle annoying bugs in astropy modeling that makes it
         so that model.uses_quantity is unreliable for its intended purpose.
         """
+        # For the fix_inputs compound model the right model is a dict.
+        if not isinstance(transform, Model):
+            return False
+
         # We need to handle the CompoundModel separately because it combines two
         #   and it can get confused
         if isinstance(transform, CompoundModel):
