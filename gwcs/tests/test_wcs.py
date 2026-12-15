@@ -2418,3 +2418,53 @@ def test_identity_quantity_issues():
 
     assert gw(2) == 2
     assert gw(2 * u.pix) == 2 * u.nm
+
+
+def test_compound_tabular_quantity_issues():
+    """
+    Regression test for #782: a CompoundModel composed of Tabular models with
+    units has no ``parameters``, so ``_UnitHandler`` must inspect submodels
+    rather than treating the compound transform as unitless.
+    """
+    tab_unit = models.Tabular1D(
+        points=np.arange(4) * u.pix, lookup_table=np.arange(4) * u.Hz
+    )
+    fwd = tab_unit & tab_unit
+
+    in_frame = cf.CoordinateFrame(
+        2, ("CUSTOM",) * 2, (0, 1), unit=(u.pix,) * 2, name="in"
+    )
+    out_frame = cf.CompositeFrame(
+        [
+            cf.CoordinateFrame(1, ("CUSTOM",), (0,), unit=(u.Hz,), name="f0"),
+            cf.CoordinateFrame(1, ("CUSTOM",), (1,), unit=(u.Hz,), name="f1"),
+        ]
+    )
+    w = wcs.WCS(forward_transform=fwd, input_frame=in_frame, output_frame=out_frame)
+
+    assert_allclose(w.pixel_to_world_values(2, 1), (2.0, 1.0))
+    assert_allclose(w.world_to_pixel_values(2, 1), (2.0, 1.0))
+    assert_allclose(w.world_to_pixel(2 * u.Hz, 1 * u.Hz), (2.0, 1.0))
+    assert w(2 * u.pix, 1 * u.pix) == (2 * u.Hz, 1 * u.Hz)
+    assert w.invert(2 * u.Hz, 1 * u.Hz) == (2 * u.pix, 1 * u.pix)
+
+    # Unitless compound Tabular models should remain unitless
+    tab_plain = models.Tabular1D(points=np.arange(4), lookup_table=np.arange(4) * 2)
+    w_plain = wcs.WCS(
+        forward_transform=tab_plain & tab_plain,
+        input_frame=in_frame,
+        output_frame=out_frame,
+    )
+    assert_allclose(w_plain(2, 1), (4.0, 2.0))
+    assert w_plain(2 * u.pix, 1 * u.pix) == (4 * u.Hz, 2 * u.Hz)
+    assert_allclose(w_plain.invert(4, 2), (2.0, 1.0))
+    assert w_plain.invert(4 * u.Hz, 2 * u.Hz) == (2 * u.pix, 1 * u.pix)
+
+    # Compound model mixing a unitless Tabular model with a unitless Shift
+    w_mixed_plain = wcs.WCS(
+        forward_transform=tab_plain & models.Shift(1.0),
+        input_frame=in_frame,
+        output_frame=out_frame,
+    )
+    assert_allclose(w_mixed_plain(2, 1), (4.0, 2.0))
+    assert_allclose(w_mixed_plain.invert(4, 2), (2.0, 1.0))

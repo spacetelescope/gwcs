@@ -1,0 +1,3 @@
+Inspect submodels of ``CompoundModel`` instances in ``_UnitHandler`` so that
+compound transforms containing ``Tabular`` models with units are properly
+recognized as using ``Quantity`` units.

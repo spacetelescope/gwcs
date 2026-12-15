@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Self, overload
 import astropy.units as u
 import numpy as np
 from astropy.io import fits
-from astropy.modeling import Model, fix_inputs, projections
+from astropy.modeling import CompoundModel, Model, fix_inputs, projections
 from astropy.modeling.bounding_box import ModelBoundingBox as Bbox
 from astropy.modeling.models import (
     Identity,
@@ -20,10 +20,9 @@ from astropy.modeling.models import (
     RotateCelestial2Native,
     Shift,
     Sky2Pix_TAN,
-    Tabular1D,
-    Tabular2D,
 )
 from astropy.modeling.parameters import _tofloat
+from astropy.modeling.tabular import _Tabular
 from astropy.wcs.utils import celestial_frame_to_wcs, proj_plane_pixel_scales
 from numpy import typing as npt
 from scipy import optimize
@@ -144,6 +143,42 @@ def _to_high_level_coordinates(frame, *args, correct_1d=True):
     )
 
 
+def _transform_uses_quantity(transform: Model | None) -> bool:
+    """
+    Determine whether a transform (or any submodel of a CompoundModel) uses
+    `~astropy.units.Quantity` inputs/outputs.
+    """
+    if transform is None:
+        return False
+
+    if isinstance(transform, CompoundModel):
+        return _transform_uses_quantity(transform.left) or _transform_uses_quantity(
+            transform.right
+        )
+
+    # This complexity is due to the fact that Tabular models have a bug
+    # in astropy where ``uses_quantity`` is always True.
+    if isinstance(transform, _Tabular):
+        return (
+            isinstance(transform.lookup_table, u.Quantity)
+            or any(isinstance(p, u.Quantity) for p in transform.points)
+            or transform.input_units_equivalencies is not None
+        )
+
+    # Note that upstream changes in astropy are planned to make parameterless
+    # models that have no parameters be able to set uses_quantity on their
+    # own. It is an ongoing discussion in astropy about whether Identity
+    # should be considered to use quantities or not (as there are other
+    # models like Scale and Shift that can be setup to effectively be an
+    # Identity and they make it clear when they use quantities or not).
+    # For now, we will assume that Identity does not use quantities, as that
+    # is the most common expected behavior of downstream users of GWCS.
+    if isinstance(transform, Identity) or len(transform.parameters) == 0:
+        return False
+
+    return bool(transform.uses_quantity)
+
+
 class _UnitHandler:
     """
     Class to ensure that the input-output type consistency for the GWCS native API
@@ -197,29 +232,7 @@ class _UnitHandler:
         input_is_quantity = any(isinstance(a, u.Quantity) for a in inputs)
 
         # Determine if the transform uses quantities
-        #   This complexity is due to the fact that Tabular models have a bug
-        #   in astropy
-        if isinstance(transform, (Tabular1D, Tabular2D)):
-            transform_uses_quantity = (
-                isinstance(transform.lookup_table, u.Quantity)
-                or transform.input_units_equivalencies is not None
-            )
-
-        # Note that upstream changes in astropy are planned to make parameterless
-        #   models that have no parameters be able to set uses_quantity on their
-        #   own. It is an ongoing discussion in astropy about whether Identity
-        #   should be considered to use quantities or not (as there are other
-        #   models like Scale and Shift that can be setup to effectively be an
-        #   Identity and they make it clear when they use quantities or not).
-        #   For now, we will assume that Identity does not use quantities, as that
-        #   is the most common expected behavior of downstream users of GWCS.
-        elif isinstance(transform, Identity) or (
-            transform is not None and len(transform.parameters) == 0
-        ):
-            transform_uses_quantity = False
-
-        else:
-            transform_uses_quantity = transform is not None and transform.uses_quantity
+        transform_uses_quantity = _transform_uses_quantity(transform)
 
         # Using input_is_quantity and transform_uses_quantity, we determine if we
         #   need to add or remove units from the inputs to make them compatible
