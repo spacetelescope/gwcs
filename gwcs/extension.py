@@ -7,11 +7,11 @@ from .converters.geometry import DirectionCosinesConverter, SphericalCartesianCo
 from .converters.selector import LabelMapperConverter, RegionsSelectorConverter
 from .converters.spectroscopy import (
     GratingEquationConverter,
-    PixelFromGrismWavelengthConverter,
     RefractedAngleSineConverter,
     SellmeierGlassConverter,
     SellmeierZemaxConverter,
     Snell3DConverter,
+    WavelengthFromRefractedAngleSineConverter,
 )
 from .converters.wcs import (
     CelestialFrameConverter,
@@ -40,7 +40,7 @@ WCS_MODEL_CONVERTERS = [
     RegionsSelectorConverter(),
     GratingEquationConverter(),
     RefractedAngleSineConverter(),
-    PixelFromGrismWavelengthConverter(),
+    WavelengthFromRefractedAngleSineConverter(),
     SellmeierGlassConverter(),
     SellmeierZemaxConverter(),
     Snell3DConverter(),

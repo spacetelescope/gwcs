@@ -3,7 +3,7 @@ import asdf
 import numpy as np
 import pytest
 from astropy import units as u
-from astropy.modeling.models import Const1D, Identity, Mapping, Pix2Sky_Gnomonic
+from astropy.modeling.models import Identity, Pix2Sky_Gnomonic
 
 try:
     from asdf_astropy.testing.helpers import assert_model_roundtrip
@@ -62,6 +62,15 @@ GRISM_PLAIN_PARAMETERS = {
     "out_of_plane_angle": 0.02618,
     "camera_angle": 0.01396,
 }
+
+
+def _grating(params):
+    """Return the parameters that WavelengthFromRefractedAngleSine takes."""
+    return {
+        name: params[name] for name in sp.WavelengthFromRefractedAngleSine.param_names
+    }
+
+
 tocart = geometry.SphericalToCartesian()
 tospher = geometry.CartesianToSpherical()
 tan = Pix2Sky_Gnomonic()
@@ -91,8 +100,8 @@ transforms = [
     ),
     sp.RefractedAngleSineModel(**GRISM_QUANTITY_PARAMETERS),
     sp.RefractedAngleSineModel(**GRISM_PLAIN_PARAMETERS),
-    sp.PixelFromGrismWavelength(**GRISM_QUANTITY_PARAMETERS),
-    sp.PixelFromGrismWavelength(**GRISM_PLAIN_PARAMETERS),
+    sp.WavelengthFromRefractedAngleSine(**_grating(GRISM_QUANTITY_PARAMETERS)),
+    sp.WavelengthFromRefractedAngleSine(**_grating(GRISM_PLAIN_PARAMETERS)),
     fwcs,
 ]
 
@@ -201,39 +210,28 @@ def test_refracted_angle_sine_converter_writes_identity_parameters_with_units():
         assert getattr(roundtripped, name).unit == getattr(model, name).unit
 
 
-def test_grism_spectral_transform_with_inverse_roundtrip(tmp_path):
+def test_grism_spectral_transform_roundtrip(tmp_path):
     """
-    Given: a grism pixel-to-wavelength transform with PixelFromGrismWavelength set
-           as its inverse
+    Given: a grism pixel-to-wavelength transform,
+           RefractedAngleSineModel | WavelengthFromRefractedAngleSine
     When: it is written to an ASDF file and read back
-    Then: the forward transform and its inverse both give the same results
+    Then: no inverse is stored in the file, and the forward transform and its
+          composed analytic inverse both give the same results
     """
     params = GRISM_QUANTITY_PARAMETERS
-    wavelength = sp.WavelengthFromGrismEquation(
-        groove_density=params["groove_density"],
-        spectral_order=params["spectral_order"],
-        reference_wavelength=params["reference_wavelength"],
-        refractive_index=params["refractive_index"],
-        refractive_index_derivative=params["refractive_index_derivative"],
-        out_of_plane_angle=params["out_of_plane_angle"],
-    )
-    transform = (
-        Mapping((0, 0))
-        | (
-            Const1D(np.sin(params["incident_angle"]))
-            & sp.RefractedAngleSineModel(**params)
-        )
-        | wavelength
-    )
-    transform.inverse = sp.PixelFromGrismWavelength(**params)
+    transform = sp.RefractedAngleSineModel(
+        **params
+    ) | sp.WavelengthFromRefractedAngleSine(**_grating(params))
     path = tmp_path / "grism.asdf"
     asdf.AsdfFile({"transform": transform}).write_to(path)
+
+    with asdf.open(path, _force_raw_types=True) as af:
+        assert "inverse" not in af.tree["transform"]
 
     with asdf.open(path) as af:
         roundtripped = af["transform"]
         pixels = np.array([0.0, 100.0, 217.0, 300.0, 511.0]) * u.pix
 
-        assert isinstance(roundtripped.inverse, sp.PixelFromGrismWavelength)
         assert u.allclose(roundtripped(pixels), transform(pixels))
         assert u.allclose(
             roundtripped.inverse(transform(pixels)), pixels, atol=1e-8 * u.pix

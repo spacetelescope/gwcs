@@ -11,11 +11,11 @@ from astropy import units as u
 
 __all__ = [
     "GratingEquationConverter",
-    "PixelFromGrismWavelengthConverter",
     "RefractedAngleSineConverter",
     "SellmeierGlassConverter",
     "SellmeierZemaxConverter",
     "Snell3DConverter",
+    "WavelengthFromRefractedAngleSineConverter",
 ]
 
 
@@ -189,12 +189,10 @@ class GratingEquationConverter(TransformConverterBase):
         return node
 
 
-class _GrismPixelModelConverter(TransformConverterBase):
+class _GrismModelConverter(TransformConverterBase):
     """
-    Shared converter logic for the grism models with a pixel input or output.
+    Shared converter logic for the one-input FITS ``-GRA``/``-GRI`` grism models.
 
-    `~gwcs.spectroscopy.RefractedAngleSineModel` and
-    `~gwcs.spectroscopy.PixelFromGrismWavelength` take the same parameters.
     Every parameter is written, including those at their default values, so
     that identity-valued Quantity parameters keep their units on read.
     """
@@ -212,7 +210,7 @@ class _GrismPixelModelConverter(TransformConverterBase):
         }
 
 
-class RefractedAngleSineConverter(_GrismPixelModelConverter):
+class RefractedAngleSineConverter(_GrismModelConverter):
     tags = ("tag:stsci.edu:gwcs/refracted_angle_sine-*",)
     types = ("gwcs.spectroscopy.RefractedAngleSineModel",)
 
@@ -222,11 +220,11 @@ class RefractedAngleSineConverter(_GrismPixelModelConverter):
         return RefractedAngleSineModel
 
 
-class PixelFromGrismWavelengthConverter(_GrismPixelModelConverter):
-    tags = ("tag:stsci.edu:gwcs/pixel_from_grism_wavelength-*",)
-    types = ("gwcs.spectroscopy.PixelFromGrismWavelength",)
+class WavelengthFromRefractedAngleSineConverter(_GrismModelConverter):
+    tags = ("tag:stsci.edu:gwcs/wavelength_from_refracted_angle_sine-*",)
+    types = ("gwcs.spectroscopy.WavelengthFromRefractedAngleSine",)
 
     def _model_class(self):
-        from gwcs.spectroscopy import PixelFromGrismWavelength
+        from gwcs.spectroscopy import WavelengthFromRefractedAngleSine
 
-        return PixelFromGrismWavelength
+        return WavelengthFromRefractedAngleSine
