@@ -231,6 +231,13 @@ class WCSAPIMixin(BaseLowLevelWCS, HighLevelWCSMixin, NativeAPIMixin):
         """
         return self.pixel_to_world_values(*index_arrays[::-1])
 
+    def pixel_to_world(self, *pixel_arrays: LowLevelInput):
+        # For consistency with the rest of the API, convert list outputs to tuples.
+        if isinstance(out := super().pixel_to_world(*pixel_arrays), list):
+            return tuple(out)
+
+        return out
+
     def world_to_pixel_values(
         self, *world_arrays: LowLevelInput
     ) -> tuple[LowLevelArray, ...] | LowLevelArray:
@@ -263,6 +270,13 @@ class WCSAPIMixin(BaseLowLevelWCS, HighLevelWCSMixin, NativeAPIMixin):
 
         results = tuple(utils.to_index(result) for result in results)
         return results[0] if self.pixel_n_dim == 1 else results
+
+    def world_to_pixel(self, *world_arrays):
+        # For consistency with the rest of the API, convert list outputs to tuples.
+        if isinstance(out := super().world_to_pixel(*world_arrays), list):
+            return tuple(out)
+
+        return out
 
     @property
     def array_shape(self) -> tuple[int, ...] | None:
