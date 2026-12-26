@@ -204,6 +204,7 @@ pixel coordinates.
 
  >>> import asdf
  >>> import numpy as np
+ >>> import stdatamodels  # needed to load the JWST transforms
  >>> from matplotlib import pyplot as plt
  >>> plt.ion()
  >>> af = asdf.open('wcs_examples.asdf')

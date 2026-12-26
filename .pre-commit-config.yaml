@@ -22,9 +22,9 @@ repos:
         language_version: python3.12
       - id: detect-private-key
       - id: end-of-file-fixer
-        exclude: ".*(data.*)$"
+        exclude: ".*(data.*)$|^docs/gwcs/wcs_examples[.]asdf$"
       - id: trailing-whitespace
-        exclude: ".*(data.*)$"
+        exclude: ".*(data.*)$|^docs/gwcs/wcs_examples[.]asdf$"
   # simple text searches for common issues
   - repo: https://github.com/pre-commit/pygrep-hooks
     rev: v1.10.0
