@@ -450,6 +450,34 @@ def test_grid_from_bounding_box_step():
         grid_from_bounding_box(bb, step=(1, 2, 1))
 
 
+@pytest.mark.parametrize("center", [True, False])
+@pytest.mark.parametrize(
+    ("bbox", "step", "expected"),
+    [
+        ((0, 5), 2, [0, 2, 4]),
+        ((0, 6), 2, [0, 2, 4, 6]),
+        ((0, 5), 10, [0]),
+    ],
+)
+def test_grid_from_bounding_box_stays_inside(bbox, step, expected, center):
+    """The grid must not extend past the upper edge of the bounding box."""
+    x = grid_from_bounding_box(bbox, step=step, center=center)
+    assert_allclose(x, expected)
+
+    x, y = grid_from_bounding_box((bbox, (0, 3)), step=(step, 1), center=center)
+    assert_allclose(x, np.tile(expected, (4, 1)))
+    assert_allclose(y[:, 0], [0, 1, 2, 3])
+
+
+@pytest.mark.parametrize("npoints", [7, 32, 50, 128])
+def test_grid_from_bounding_box_keeps_upper_edge(npoints):
+    """Floating point errors in the step must not add or drop the last point."""
+    lower, upper = -0.5, 2047.3
+    step = (upper - lower) / (npoints - 1)
+    x = grid_from_bounding_box((lower, upper), step=step, center=False)
+    assert_allclose(x, np.linspace(lower, upper, npoints))
+
+
 def test_grid_from_model_bounding_box():
     bbox = ((-1, 1), (0, 1))
     # Truth grid
