@@ -1,0 +1,1 @@
+Fixed ``grid_from_bounding_box`` returning points past the upper edge of the bounding box when the box is not a whole number of steps wide.

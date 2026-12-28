@@ -201,6 +201,8 @@ def grid_from_bounding_box(bounding_box, step=1, center=True, selector=None):
         The bounding_box of a WCS object, `~gwcs.wcs.WCS.bounding_box`.
     step : scalar or tuple
         Step size for grid in each dimension.  Scalar applies to all dimensions.
+        The grid starts at the lower edge of ``bounding_box`` and does not extend
+        past the upper edge, which is included only if it falls on a step.
     center : bool
         If `True` use the center of the pixel, otherwise use the corner.
     selector : tuple | None
@@ -211,14 +213,14 @@ def grid_from_bounding_box(bounding_box, step=1, center=True, selector=None):
     --------
     >>> bb = ((-1, 2.9), (6, 7.5))
     >>> grid_from_bounding_box(bb, step=(1, .5), center=False)
-    array([[[-1. ,  0. ,  1. ,  2. ,  3. ],
-            [-1. ,  0. ,  1. ,  2. ,  3. ],
-            [-1. ,  0. ,  1. ,  2. ,  3. ],
-            [-1. ,  0. ,  1. ,  2. ,  3. ]],
-           [[ 6. ,  6. ,  6. ,  6. ,  6. ],
-            [ 6.5,  6.5,  6.5,  6.5,  6.5],
-            [ 7. ,  7. ,  7. ,  7. ,  7. ],
-            [ 7.5,  7.5,  7.5,  7.5,  7.5]]])
+    array([[[-1. ,  0. ,  1. ,  2. ],
+            [-1. ,  0. ,  1. ,  2. ],
+            [-1. ,  0. ,  1. ,  2. ],
+            [-1. ,  0. ,  1. ,  2. ]],
+           [[ 6. ,  6. ,  6. ,  6. ],
+            [ 6.5,  6.5,  6.5,  6.5],
+            [ 7. ,  7. ,  7. ,  7. ],
+            [ 7.5,  7.5,  7.5,  7.5]]])
 
     >>> bb = ((-1, 2.9), (6, 7.5))
     >>> grid_from_bounding_box(bb)
@@ -273,10 +275,13 @@ def grid_from_bounding_box(bounding_box, step=1, center=True, selector=None):
         msg = "`step` must be a scalar, or tuple with length matching `bounding_box`"
         raise ValueError(msg)
 
-    slices = []
-    for d, s in zip(bb, step, strict=False):
-        slices.append(slice(d[0], d[1] + s, s))
-    grid = np.mgrid[slices[::-1]][::-1]
+    axes = []
+    for (lower, upper), s in zip(bb, step, strict=True):
+        # The small tolerance keeps ``upper`` when it is a whole number of steps
+        # from ``lower`` but the division rounds down.
+        nsteps = int(np.floor((upper - lower) / s + 1e-8))
+        axes.append(lower + s * np.arange(nsteps + 1))
+    grid = np.array(np.meshgrid(*axes[::-1], indexing="ij"))[::-1]
     if ndim == 1:
         return grid[0]
     return grid
