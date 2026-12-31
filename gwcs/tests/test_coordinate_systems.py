@@ -345,6 +345,25 @@ def test_coordinate_to_quantity_temporal(inp):
     assert_quantity_allclose(t, 10 * u.s)
 
 
+@pytest.mark.parametrize("unit", [u.s, u.min, u.hour, u.day, u.ms])
+def test_temporal_frame_world_to_pixel_units(unit):
+    from astropy.modeling.models import Identity
+
+    from gwcs.wcs import WCS
+
+    ref = Time("2020-01-01T00:00:00", scale="utc")
+    in_frame = cf.CoordinateFrame(
+        naxes=1, axes_type=("SPATIAL",), axes_order=(0,), unit=(u.pix,)
+    )
+    t_frame = cf.TemporalFrame(reference_frame=ref, unit=unit)
+    w = WCS([(in_frame, Identity(1)), (t_frame, None)])
+
+    x_in = np.array([0.0, 2.5, -1.25])
+    world = w.pixel_to_world(x_in)
+    x_back = w.world_to_pixel(world)
+    assert_allclose(x_back, x_in, atol=1e-7, rtol=1e-7)
+
+
 @pytest.mark.parametrize(
     "inp",
     [
