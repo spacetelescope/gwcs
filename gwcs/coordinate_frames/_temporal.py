@@ -104,6 +104,6 @@ class TemporalFrame(CoordinateFrame):
             return [WorldAxisObjectComponent("temporal", 0, "value")]
 
         def offset_from_time_and_reference(time):
-            return (time - self.reference_frame).sec
+            return (time - self.reference_frame).to_value(self.unit[0])
 
         return [WorldAxisObjectComponent("temporal", 0, offset_from_time_and_reference)]
